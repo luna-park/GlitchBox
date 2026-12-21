@@ -1,8 +1,8 @@
-# <img src="assets/brand/tv.png" width="48" height="48" alt=""> Max Headroom Effects
+# <img src="assets/brand/tv.png" width="48" height="48" alt=""> GlitchBox
 
-Локальный редактор видео для Windows. Программа находит в речи подходящие места для эффектов и монтирует звук вместе с исходными кадрами. Ориентир по характеру эффекта - Max Headroom.
+Локальный редактор видео для Windows. Программа находит в речи подходящие места для эффектов и монтирует звук вместе с исходными кадрами.
 
-**Версия 0.5.2** - редактор на Rust для Windows. При запуске и создании нового проекта выбран Mix со всеми пятью эффектами и всеми пятью стилями Freeze. Настройки открытого проекта .mhr сохраняются.
+**Версия 0.6.0** - редактор на Rust для Windows. При запуске и создании нового проекта выбран Mix со всеми пятью эффектами и всеми пятью стилями Freeze. Настройки открытого проекта .mhr сохраняются.
 
 ## Быстрый запуск
 
@@ -14,7 +14,7 @@
 
 ## Окно Windows
 
-Приложение на Rust, egui и rodio. Запустите `cargo run --release --bin studio` из корня проекта или откройте `Max Headroom Effects.exe` из собранной папки. Можно передать путь к видео или проекту .mhr первым аргументом. Для локальной сборки нужны две модели и FFmpeg с поддержкой `-/filter_complex` (проверено на 8.0.1).
+Приложение на Rust, egui и rodio. Запустите `cargo run --release --bin studio` из корня проекта или откройте `GlitchBox.exe` из собранной папки. Можно передать путь к видео или проекту .mhr первым аргументом. Для локальной сборки нужны две модели и FFmpeg с поддержкой `-/filter_complex` (проверено на 8.0.1).
 
 1. Перетащите короткий ролик в окно или нажмите "Открыть видео". Дождитесь появления кадра и звуковой волны.
 2. Оставьте стартовый Mix с алгоритмом D или выберите другой эффект в верхней части правой панели. Интервал задаёт примерное окно поиска одного события (2-12 с). Алгоритм может пропустить окно. Интенсивность задаёт число дополнительных копий (1-5), длина - целевое время одной копии (80-250 мс). В режиме "Авто" выбираются 2-3 копии и длина 120-220 мс. Границы округляются до кадров.
@@ -27,7 +27,7 @@
 
 При первом экспорте редактор предлагает имя проекта с расширением .mp4. Для видео без проекта берётся имя исходника. Если такой файл уже есть, выберите другую папку или имя. Приложение не перезаписывает существующие видео.
 
-После успешного экспорта редактор запоминает имя отдельно для каждого проекта в `%LOCALAPPDATA%\MaxHeadRoomEffect\export-names.json`. Привязка идёт по полному пути .mhr, папка экспорта не запоминается. При первом сохранении проекта сохраняется уже выбранное вручную имя экспорта. Копия через "Сохранить как" начинает со своего имени. Ошибка или отмена не меняют последнее успешное имя.
+После успешного экспорта редактор запоминает имя отдельно для каждого проекта в `%LOCALAPPDATA%\GlitchBox\export-names.json`. Привязка идёт по полному пути .mhr, папка экспорта не запоминается. При первом сохранении проекта сохраняется уже выбранное вручную имя экспорта. Копия через "Сохранить как" начинает со своего имени. Ошибка или отмена не меняют последнее успешное имя.
 
 ### Индикатор обработки
 
@@ -109,7 +109,7 @@
 
 Звёздочка перед именем означает несохранённые изменения. Перед созданием проекта, открытием другого файла или выходом редактор предложит сохранить правки, продолжить без сохранения или отменить действие. Перемотка и выделение участка сами по себе не вызывают предупреждения. Автосохранения нет.
 
-История хранится в `%LOCALAPPDATA%\MaxHeadRoomEffect\recent.json`. После успешного открытия или сохранения проект поднимается на первую строку. Наведите мышь на имя, чтобы увидеть полный путь. "Очистить список" оставляет файлы проектов и видео на диске.
+При первом запуске GlitchBox копирует историю и имена экспорта из прежней папки приложения, если соответствующих файлов ещё нет. История хранится в `%LOCALAPPDATA%\GlitchBox\recent.json`. После успешного открытия или сохранения проект поднимается на первую строку. Наведите мышь на имя, чтобы увидеть полный путь. "Очистить список" оставляет файлы проектов и видео на диске.
 - Проект с блоками открывается в режиме "Монтаж". Во время правок слышен исходник. Нажмите "Применить", чтобы собрать результат по восстановленным блокам, затем "Экспорт MP4" для сохранения видео.
 - В JSON хранятся ссылка на исходник, SHA-256, число кадров, параметры генерации, курсор на исходной шкале, блоки, их копии, выделенный участок и его настройки. Видео, модели, готовый MP4 и история отмены в проект не входят.
 - Если видео лежит рядом с проектом или в его подпапке, сохраняется относительный путь. Такую папку можно перемещать целиком. В остальных случаях записывается абсолютный путь. При отсутствии файла выберите исходник вручную, затем сохраните проект для обновления пути. Изменённое видео не пройдёт проверку SHA-256.
@@ -138,33 +138,33 @@
 
 ```powershell
 .\build-studio.ps1 -FfmpegBin C:\ffmpeg\bin
-& ".\outputs\Max Headroom Effects\Max Headroom Effects.exe"
+& ".\outputs\GlitchBox\GlitchBox.exe"
 ```
 
 ## Командная строка
 
-Из корня проекта в Windows нужны Rust с Cargo, ffmpeg и ffprobe в PATH. Положите offline.onnx и silero-vad-6.3-sequence.onnx в соседний каталог ../CartoonLipSync/models или укажите каталог через HEADROOM_MODELS. Подготовка признаков и Silero адаптированы из CartoonLipSync 66ae85e ([MIT](LICENSE-CartoonLipSync)). Модели исключены из Git. В собранном комплекте программа ищет их в models рядом с EXE, если HEADROOM_MODELS не задан.
+Из корня проекта в Windows нужны Rust с Cargo, ffmpeg и ffprobe в PATH. Положите offline.onnx и silero-vad-6.3-sequence.onnx в соседний каталог ../CartoonLipSync/models или укажите каталог через GLITCHBOX_MODELS (прежняя переменная HEADROOM_MODELS также поддерживается). Подготовка признаков и Silero адаптированы из CartoonLipSync 66ae85e ([MIT](LICENSE-CartoonLipSync)). Модели исключены из Git. В собранном комплекте программа ищет их в models рядом с EXE, если GLITCHBOX_MODELS не задан.
 
 ```powershell
 powershell -NoProfile -File ./check.ps1
-.\target\debug\max-headroom-effect.exe compare input.mp4 outputs/demo 42
-.\target\debug\max-headroom-effect.exe generate input.mp4 outputs/single 42 D 4 2 160 mix 2
+.\target\debug\glitchbox-cli.exe compare input.mp4 outputs/demo 42
+.\target\debug\glitchbox-cli.exe generate input.mp4 outputs/single 42 D 4 2 160 mix 2
 ```
 
 Вставки из других частей видео создаёт отдельная команда.
 
 ```powershell
-.\target\debug\max-headroom-effect.exe insert input.mp4 outputs/pauses 42 300 75 2000 "stutter,microfreeze,silent" keep sound
+.\target\debug\glitchbox-cli.exe insert input.mp4 outputs/pauses 42 300 75 2000 "stutter,microfreeze,silent" keep sound
 ```
 
 После путей укажите Seed, длительность в мс, вероятность в процентах, минимальное расстояние в мс, режимы через запятую (`normal,stutter,micro,freeze,reverse,silent,microfreeze` или `mix`), затем `keep` или `extend` и `sound` или `mute`. Результат - D.mp4 и plan.json. Для Random Insert поля start и end задают место назначения на исходной шкале, effect.insert.donor - первый кадр другого фрагмента, first_insert_s - время появления вставки на выходе.
 
-Для проверки на коротком ролике с речью, несколькими паузами и постоянной целой частотой кадров, делящей 48 000, соберите CLI через `cargo build --release --bin max-headroom-effect`. Затем выполните `python scripts/verify_inserts.py input.mp4 outputs/verify` (нужен NumPy). Скрипт создаёт локальные примеры с проектами .mhr и сравнивает декодированные дорожки с планом.
+Для проверки на коротком ролике с речью, несколькими паузами и постоянной целой частотой кадров, делящей 48 000, соберите CLI через `cargo build --release --bin glitchbox-cli`. Затем выполните `python scripts/verify_inserts.py input.mp4 outputs/verify` (нужен NumPy). Скрипт создаёт локальные примеры с проектами .mhr и сравнивает декодированные дорожки с планом.
 
 В конце команды generate для Freeze и Mix можно перечислить стили через запятую. Поддерживаются `jitter`, `loop`, `zoom`, `glitch`, `audio` и отдельное значение `classic`. Перед стилями укажите состав Mix или `all`.
 
 ```powershell
-.\target\debug\max-headroom-effect.exe generate input.mp4 outputs/hold 42 D 4 2 160 freeze 2 all "loop,jitter,audio"
+.\target\debug\glitchbox-cli.exe generate input.mp4 outputs/hold 42 D 4 2 160 freeze 2 all "loop,jitter,audio"
 ```
 
 Сравнительный прогон с восемью вариантами доступен через `python scripts/verify_inserts.py input.mp4 outputs/styles --freeze` после сборки release CLI. Нужен короткий динамичный ролик с речью.
@@ -172,7 +172,7 @@ powershell -NoProfile -File ./check.ps1
 Для Mix можно задать состав после длины Micro Stutter в кадрах. Без списка включены все пять категорий. Например, для Stutter, Reverse и Random Insert выполните
 
 ```powershell
-.\target\debug\max-headroom-effect.exe generate input.mp4 outputs/selected 42 D 4 2 160 mix 2 "stutter,reverse,insert"
+.\target\debug\glitchbox-cli.exe generate input.mp4 outputs/selected 42 D 4 2 160 mix 2 "stutter,reverse,insert"
 ```
 
 Доступные имена в списке - `stutter`, `micro`, `freeze`, `reverse`, `insert`. Проверка общего плана и экспорт примера проекта выполняются через `python scripts/verify_inserts.py input.mp4 outputs/unified --mix` после сборки release CLI.
@@ -190,7 +190,7 @@ powershell -NoProfile -File ./check.ps1
 После завершения compare откройте review.html из выходного каталога в Chrome. Страница работает локально. Оставьте рядом с ней файлы A.mp4 - E.mp4. Для ранее созданного каталога с пятью роликами и plan.json выполните из корня проекта одну команду.
 
 ```powershell
-.\target\debug\max-headroom-effect.exe review outputs/demo
+.\target\debug\glitchbox-cli.exe review outputs/demo
 ```
 
 Команда создаёт только review.html и отказывается перезаписывать его. Страница содержит снимок плана на момент генерации.
@@ -217,7 +217,7 @@ powershell -NoProfile -File ./check.ps1
 
 ## Что уже есть в CartoonLipSync
 
-Исходный проект - [CartoonLipSync](https://github.com/luna-park/Cartoon-Lip-Sync/blob/66ae85e/README.ru.md), публичная ревизия [0.10.1, 66ae85e](https://github.com/luna-park/Cartoon-Lip-Sync/tree/66ae85e). Использовать как источник наработок. Работу над эффектом вести в Max Headroom Effects.
+Исходный проект - [CartoonLipSync](https://github.com/luna-park/Cartoon-Lip-Sync/blob/66ae85e/README.ru.md), публичная ревизия [0.10.1, 66ae85e](https://github.com/luna-park/Cartoon-Lip-Sync/tree/66ae85e). Использовать как источник наработок. Работу над эффектом вести в GlitchBox.
 
 | Компонент | Для чего пригодится |
 |---|---|
@@ -226,7 +226,7 @@ powershell -NoProfile -File ./check.ps1
 | [Кривые движения](https://github.com/luna-park/Cartoon-Lip-Sync/blob/66ae85e/src/motion.rs) | Открытие челюсти, округление и смыкание губ. Помогают выбирать выразительный фрагмент. |
 | [Аудио и экспорт](https://github.com/luna-park/Cartoon-Lip-Sync/blob/66ae85e/src/studio.rs) | Декодирование через FFmpeg, подготовка звука для моделей, сборка результата во временном каталоге. |
 | [Редактор интервалов](https://github.com/luna-park/Cartoon-Lip-Sync/blob/66ae85e/src/gui/track.rs), [хранение правок](https://github.com/luna-park/Cartoon-Lip-Sync/blob/66ae85e/src/studio/edits.rs) | Волна, курсор, масштабирование, выделение, сдвиг блоков и изменение границ. |
-| [История](https://github.com/luna-park/Cartoon-Lip-Sync/blob/66ae85e/src/gui/history.rs), [проекты](https://github.com/luna-park/Cartoon-Lip-Sync/blob/66ae85e/src/studio/project.rs) | Undo/Redo, сохранение настроек и ручных правок. Max Headroom Effects хранит ссылку на исходник и контрольную сумму в .mhr. |
+| [История](https://github.com/luna-park/Cartoon-Lip-Sync/blob/66ae85e/src/gui/history.rs), [проекты](https://github.com/luna-park/Cartoon-Lip-Sync/blob/66ae85e/src/studio/project.rs) | Undo/Redo, сохранение настроек и ручных правок. GlitchBox хранит ссылку на исходник и контрольную сумму в .mhr. |
 | [Портативная сборка](https://github.com/luna-park/Cartoon-Lip-Sync/blob/66ae85e/docs/portable.md) | Rust, egui, ONNX Runtime, комплект Windows с FFmpeg, проверка запуска без системного PATH. |
 
 **Ограничение моделей.** VAD различает речь и паузы. Виземы описывают видимую артикуляцию. Ни одна из этих моделей не выдаёт границы слов. Гипотеза проекта - для убедительного эффекта достаточно акустических признаков без расшифровки и выбора языка. Если для слитной речи этого окажется мало, сравнить с локальным распознаванием слов с временными метками, например Whisper.

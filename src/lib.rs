@@ -321,7 +321,8 @@ fn analyze(job: &Job, input: &str, sound: &str, duration: f64) -> Result<model::
         .map(|&x| f32::from_le_bytes(x))
         .collect();
     samples.resize(samples.len().max(8000), 0.);
-    let models = env::var_os("HEADROOM_MODELS")
+    let models = env::var_os("GLITCHBOX_MODELS")
+        .or_else(|| env::var_os("HEADROOM_MODELS"))
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
             let beside = env::current_exe()

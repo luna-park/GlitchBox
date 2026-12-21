@@ -87,7 +87,7 @@ fn render_and_save() {
     let expected: Vec<_> = c
         .events
         .iter()
-        .map(max_headroom_effect::manual::Block::from)
+        .map(glitchbox::manual::Block::from)
         .collect();
     let event = &c.events[0];
     let src_time = event.source_s[0] + 0.01;
@@ -147,7 +147,7 @@ fn render_and_save() {
         edited
             .events
             .iter()
-            .map(max_headroom_effect::manual::Block::from)
+            .map(glitchbox::manual::Block::from)
             .collect::<Vec<_>>(),
         expected[1..]
     );
@@ -252,7 +252,7 @@ fn manual_edit_export() {
     assert_eq!(
         c.events
             .iter()
-            .map(max_headroom_effect::manual::Block::from)
+            .map(glitchbox::manual::Block::from)
             .collect::<Vec<_>>(),
         plan
     );
@@ -383,7 +383,7 @@ fn project_roundtrip() {
     app.open(file);
     wait(&mut app);
     assert!(app.clip.is_some(), "{}", app.status);
-    app.settings.effect = Some(max_headroom_effect::Effect::Stutter);
+    app.settings.effect = Some(glitchbox::Effect::Stutter);
     app.settings.seed = 71;
     click(&ctx, &mut app, 770., 40.);
     click(&ctx, &mut app, 240., 588.);
@@ -641,12 +641,12 @@ fn mix_is_first_in_effect_menu() {
 
 #[test]
 fn effect_menu_and_legacy_settings() {
-    use max_headroom_effect::Effect;
+    use glitchbox::Effect;
     let settings: Settings =
         serde_json::from_str(r#"{"mode":"D","interval":4,"copies":0,"millis":0,"seed":42}"#)
             .unwrap();
     assert_eq!(settings, Settings::default());
-    let block: max_headroom_effect::manual::Block =
+    let block: glitchbox::manual::Block =
         serde_json::from_str(r#"{"start":10,"end":13,"copies":2}"#).unwrap();
     assert_eq!(block.effect, Effect::Stutter);
     let ctx = egui::Context::default();
@@ -666,7 +666,7 @@ fn effect_menu_and_legacy_settings() {
 #[test]
 #[ignore = "Requires STUDIO_INPUT pointing at a short video with audio and FFmpeg"]
 fn mixed_edit_project() {
-    use max_headroom_effect::{Effect, manual::Block};
+    use glitchbox::{Effect, manual::Block};
     let ctx = egui::Context::default();
     let mut app = Studio::default();
     app.settings = Settings::default();
@@ -734,7 +734,7 @@ fn mixed_edit_project() {
 #[test]
 #[ignore = "Requires STUDIO_INPUT pointing at a recording with pauses"]
 fn random_insert_roundtrip() {
-    use max_headroom_effect::Effect;
+    use glitchbox::Effect;
     let ctx = egui::Context::default();
     let mut app = Studio::default();
     app.open(std::env::var_os("STUDIO_INPUT").unwrap().into());
@@ -831,7 +831,7 @@ fn mix_checkboxes() {
     assert!(!app.settings.uses_inserts());
     assert_eq!(
         app.settings.mix.local().collect::<Vec<_>>(),
-        [max_headroom_effect::Effect::Freeze]
+        [glitchbox::Effect::Freeze]
     );
     press_label(&ctx, &mut app, "Включить все 5");
     press_label(&ctx, &mut app, "Готово");
@@ -840,7 +840,7 @@ fn mix_checkboxes() {
 #[test]
 #[ignore = "Requires STUDIO_INPUT pointing at a short video with speech, pauses and FFmpeg"]
 fn unified_mix_roundtrip() {
-    use max_headroom_effect::{Effect, manual::Block};
+    use glitchbox::{Effect, manual::Block};
     let mut app = Studio::default();
     let ctx = egui::Context::default();
     app.open(std::env::var_os("STUDIO_INPUT").unwrap().into());
@@ -912,10 +912,7 @@ fn freeze_controls_can_be_combined_and_reset() {
     press_label(&ctx, &mut app, "Classic");
     assert_eq!(app.settings.freeze.count(), 0);
     press_label(&ctx, &mut app, "Сбой сигнала");
-    assert_eq!(
-        app.settings.freeze,
-        max_headroom_effect::FreezeStyle::signal()
-    );
+    assert_eq!(app.settings.freeze, glitchbox::FreezeStyle::signal());
     press_label(&ctx, &mut app, "Готово");
     assert_eq!(app.settings.mix.freeze.count(), 5);
 }
@@ -975,10 +972,7 @@ fn mix_freeze_styles_stay_open() {
     press_label(&ctx, &mut app, "Zoom / приближение");
     assert!(app.settings.mix.freeze.zoom);
     press_label(&ctx, &mut app, "Сбой сигнала");
-    assert_eq!(
-        app.settings.mix.freeze,
-        max_headroom_effect::FreezeStyle::signal()
-    );
+    assert_eq!(app.settings.mix.freeze, glitchbox::FreezeStyle::signal());
     assert_eq!(app.settings.freeze.count(), 0);
 }
 #[test]
@@ -999,7 +993,7 @@ fn reset_in_mix_restores_every_freeze_style() {
     let s = app.settings;
     assert_eq!(s.effect, None);
     assert_eq!(s.mix.count(), 5);
-    assert_eq!(s.freeze_for(max_headroom_effect::Effect::Freeze).count(), 5);
+    assert_eq!(s.freeze_for(glitchbox::Effect::Freeze).count(), 5);
     assert_eq!(
         (s.mode, s.interval, s.copies, s.millis, s.seed),
         ('D', 4, 0, 0, 42)
@@ -1012,7 +1006,7 @@ fn reset_in_mix_restores_every_freeze_style() {
 #[test]
 #[ignore = "Requires STUDIO_PROJECT and STUDIO_EXPORT_DIR with a new directory"]
 fn apply_saved_mix() {
-    use max_headroom_effect::{Effect, manual::Block};
+    use glitchbox::{Effect, manual::Block};
     let src = PathBuf::from(std::env::var_os("STUDIO_PROJECT").unwrap());
     let dir = PathBuf::from(std::env::var_os("STUDIO_EXPORT_DIR").unwrap());
     let raw = std::fs::read(&src).unwrap();
@@ -1054,7 +1048,7 @@ fn apply_saved_mix() {
 #[test]
 #[ignore = "Requires STUDIO_INPUT pointing at a recording with pauses"]
 fn changing_to_mix_must_not_save_old_insert_plan_as_mix() {
-    use max_headroom_effect::{Effect, manual::Block};
+    use glitchbox::{Effect, manual::Block};
     let mut app = Studio::default();
     let ctx = egui::Context::default();
     app.open(std::env::var_os("STUDIO_INPUT").unwrap().into());

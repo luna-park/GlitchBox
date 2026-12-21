@@ -5,7 +5,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if (!$Models) { $Models = Join-Path $PSScriptRoot '../CartoonLipSync/models' }
-if (!$Destination) { $Destination = Join-Path $PSScriptRoot 'outputs/Max Headroom Effects' }
+if (!$Destination) { $Destination = Join-Path $PSScriptRoot 'outputs/GlitchBox' }
 $Models = (Resolve-Path -LiteralPath $Models).Path
 $FfmpegBin = (Resolve-Path -LiteralPath $FfmpegBin).Path
 $Destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
@@ -25,7 +25,7 @@ try {
     if ($LASTEXITCODE) { throw 'Build failed' }
     $target = New-Item -ItemType Directory -Path $Destination
     $assets = New-Item -ItemType Directory -Path (Join-Path $target.FullName 'models')
-    Copy-Item -LiteralPath target/release/studio.exe -Destination (Join-Path $target.FullName 'Max Headroom Effects.exe')
+    Copy-Item -LiteralPath target/release/studio.exe -Destination (Join-Path $target.FullName 'GlitchBox.exe')
     foreach ($file in $tools) {
         Copy-Item -LiteralPath (Join-Path $FfmpegBin $file) -Destination $target.FullName
     }

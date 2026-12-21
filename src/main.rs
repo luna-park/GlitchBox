@@ -1,5 +1,5 @@
 use anyhow::{Result, ensure};
-use max_headroom_effect::{Job, Settings, generate, review};
+use glitchbox::{Job, Settings, generate, review};
 use std::{env, path::Path};
 fn main() -> Result<()> {
     let a: Vec<_> = env::args().collect();
@@ -7,7 +7,7 @@ fn main() -> Result<()> {
         return review::create(Path::new(&a[2]));
     }
     if a.get(1).is_some_and(|s| s == "insert") {
-        use max_headroom_effect::{
+        use glitchbox::{
             Effect,
             insert::{Kind, Options},
         };
@@ -62,7 +62,7 @@ fn main() -> Result<()> {
         settings.copies = a[7].parse()?;
         settings.millis = a[8].parse()?;
         if let Some(name) = a.get(9) {
-            use max_headroom_effect::Effect;
+            use glitchbox::Effect;
             settings.effect = match name.as_str() {
                 "stutter" => Some(Effect::Stutter),
                 "micro" => Some(Effect::Micro),
@@ -91,7 +91,7 @@ fn main() -> Result<()> {
             }
         }
         if let Some(names) = a.get(12) {
-            let mut style = max_headroom_effect::FreezeStyle::default();
+            let mut style = glitchbox::FreezeStyle::default();
             for name in names.split(',') {
                 match name {
                     "classic" if names == "classic" => {}
@@ -107,7 +107,7 @@ fn main() -> Result<()> {
                 settings.mix.freeze = style
             } else {
                 ensure!(
-                    settings.effect == Some(max_headroom_effect::Effect::Freeze),
+                    settings.effect == Some(glitchbox::Effect::Freeze),
                     "Expected freeze or mix"
                 );
                 settings.freeze = style

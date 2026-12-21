@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, ColorImage, TextureHandle};
-use max_headroom_effect::{Event, Job, Settings, Unit, generate};
+use glitchbox::{Event, Job, Settings, Unit, generate};
 use rodio::{OutputStream, OutputStreamBuilder, Sink, buffer::SamplesBuffer};
 use std::{
     path::{Path, PathBuf},
@@ -64,13 +64,13 @@ impl Clip {
         job: &Job,
         source: &Path,
         settings: Option<Settings>,
-        edits: Option<Vec<max_headroom_effect::manual::Block>>,
+        edits: Option<Vec<glitchbox::manual::Block>>,
     ) -> Result<Self> {
         let input = source.to_str().context("Путь к файлу")?;
         let (file, folder, events) = if let Some(blocks) = edits {
             let tmp = tempfile::tempdir()?;
             let file = tmp.path().join("manual.mp4");
-            let events = max_headroom_effect::manual::apply(job, input, &file, &blocks)?;
+            let events = glitchbox::manual::apply(job, input, &file, &blocks)?;
             (file, Some(tmp), events)
         } else if let Some(opts) = settings {
             let tmp = tempfile::tempdir()?;
@@ -80,9 +80,8 @@ impl Clip {
         } else {
             (source.to_owned(), None, vec![])
         };
-        let (times, delta) =
-            max_headroom_effect::timeline(job, file.to_str().context("Путь к файлу")?)?;
-        let sound = max_headroom_effect::audio(delta, *times.last().unwrap());
+        let (times, delta) = glitchbox::timeline(job, file.to_str().context("Путь к файлу")?)?;
+        let sound = glitchbox::audio(delta, *times.last().unwrap());
         let raw = job
             .ffmpeg(
                 Command::new("ffmpeg")

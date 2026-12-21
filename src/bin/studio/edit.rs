@@ -1,7 +1,7 @@
 use super::effects;
 use super::{BG, Clip, LIME, MUTED, Sense, Ui, WHITE, button, clock, rect, text};
 use eframe::egui::{CursorIcon, Key, Rect};
-use max_headroom_effect::{Effect, manual::Block};
+use glitchbox::{Effect, manual::Block};
 
 #[derive(Default, Clone, PartialEq)]
 struct State {
@@ -39,7 +39,7 @@ pub(super) enum Action {
 }
 
 impl Editor {
-    pub fn new(c: &Clip, settings: max_headroom_effect::Settings) -> Self {
+    pub fn new(c: &Clip, settings: glitchbox::Settings) -> Self {
         let blocks = c.events.iter().map(Block::from).collect();
         let mut editor = Self {
             state: State {
@@ -53,7 +53,7 @@ impl Editor {
     }
     pub fn restore(
         blocks: Vec<Block>,
-        settings: max_headroom_effect::Settings,
+        settings: glitchbox::Settings,
         range: Option<std::ops::Range<usize>>,
     ) -> Self {
         let mut editor = Self::default();
@@ -534,7 +534,7 @@ impl Editor {
                         "Без звука"
                     },
                     ins.sound,
-                    ins.kind != max_headroom_effect::insert::Kind::Silent,
+                    ins.kind != glitchbox::insert::Kind::Silent,
                 ) {
                     ins.sound = !ins.sound;
                 }

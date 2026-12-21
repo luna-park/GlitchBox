@@ -2,8 +2,9 @@
 <html lang="ru">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>Max Headroom Effects • Сравнение</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file:; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<link rel="icon" href="data:image/png;base64,__TV__">
+<title>GlitchBox • Сравнение</title>
 <style>
 *{box-sizing:border-box}
 :root{color-scheme:dark;--lime:#caf954;--line:#343638;--quiet:#aaafb4}
@@ -12,7 +13,7 @@ main{width:min(1240px,95vw);margin:auto;padding-bottom:24px}
 header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
 header{padding:20px 0}
 h1{font-size:20px;letter-spacing:-.6px;margin:0}
-.logo{display:inline-block;width:25px;height:18px;background:repeating-linear-gradient(90deg,var(--lime) 0 5px,transparent 5px 8px);transform:skew(-15deg);vertical-align:middle;margin-right:10px}
+.logo{width:38px;height:38px;vertical-align:middle;margin-right:10px}
 button,a{background:#242629;color:inherit;font:inherit;cursor:pointer;border:1px solid var(--line);border-radius:8px;padding:10px 14px;text-decoration:none}
 button:hover,a:hover{border-color:var(--lime)}
 :focus-visible{outline:2px solid white;outline-offset:2px}
@@ -38,7 +39,7 @@ footer{flex-wrap:wrap}
 @media(max-width:850px){section{grid-template-columns:1fr}aside{height:210px}nav button{font-size:12px;padding:6px}b{display:block}header{flex-wrap:wrap}video{height:42vh}}
 </style>
 <main>
-<header><h1><span class="logo"></span>Max Headroom Effects</h1><small id="meta"></small><a id="save" download>Сохранить MP4 ↓</a></header>
+<header><h1><img class="logo" src="data:image/png;base64,__TV__" alt="">GlitchBox</h1><small id="meta"></small><a id="save" download>Сохранить MP4 ↓</a></header>
 <nav aria-label="Алгоритм"></nav>
 <section>
 <video controls playsinline preload="auto"></video>
@@ -107,7 +108,7 @@ function choose(key){
  duration=plan.duration+events.reduce((a,e)=>a+extra(e),0);
  $('#error').textContent='';
  $('#save').href=key+'.mp4';
- $('#save').download='Max Headroom Effects-'+key+'.mp4';
+ $('#save').download='GlitchBox-'+key+'.mp4';
  $('#label').textContent=key+' / '+names[key];
  $('#count').textContent=events.length;
  for(const button of $('nav').children)button.setAttribute('aria-pressed',String(button.dataset.mode===key));

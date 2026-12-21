@@ -1,6 +1,6 @@
 use super::{Clip, Studio, Work, edit::Editor};
 use anyhow::{Context, Result, ensure};
-use max_headroom_effect::{Job, Settings, manual::Block};
+use glitchbox::{Job, Settings, manual::Block};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -18,7 +18,7 @@ pub(super) fn fingerprint(job: &Job, path: &Path) -> Result<String> {
     let mut hash = Sha256::new();
     job.stage(
         "Проверка видео",
-        max_headroom_effect::Unit::Bytes,
+        glitchbox::Unit::Bytes,
         file.metadata()?.len(),
     );
     let mut done = 0;
@@ -98,11 +98,11 @@ impl Project {
                 last <= b.start
                     && b.start < b.end
                     && b.end <= self.frames
-                    && (b.effect != max_headroom_effect::Effect::Micro || b.end - b.start <= 2)
+                    && (b.effect != glitchbox::Effect::Micro || b.end - b.start <= 2)
                     && (1..=5).contains(&b.copies),
                 "Некорректные блоки проекта"
             );
-            if let max_headroom_effect::Effect::Insert(ins) = b.effect {
+            if let glitchbox::Effect::Insert(ins) = b.effect {
                 ensure!(
                     b.copies == 1 && ins.valid(b.start, b.end, self.frames),
                     "Некорректный источник вставки"
@@ -166,7 +166,7 @@ impl Restore {
             "Временная шкала видео отличается от проекта"
         );
         if let Some(blocks) = &self.project.blocks {
-            max_headroom_effect::manual::validate(&clip.times, blocks)?;
+            glitchbox::manual::validate(&clip.times, blocks)?;
         }
         Ok(clip)
     }
@@ -184,7 +184,7 @@ impl Restore {
                 .doc
                 .blocks
                 .iter()
-                .filter(|b| matches!(b.effect, max_headroom_effect::Effect::Insert(_)))
+                .filter(|b| matches!(b.effect, glitchbox::Effect::Insert(_)))
                 .count();
             format!(
                 "В проекте: на речи {} / в паузах {}. Для просмотра нажмите «Применить».",

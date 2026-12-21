@@ -48,6 +48,13 @@ fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     Ok(())
 }
 
+fn migrate(dir: &Path, source: &Path, target: &Path) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    std::io::copy(&mut fs::File::open(source)?, tmp.as_file_mut())?;
+    tmp.persist_noclobber(target)?;
+    Ok(())
+}
 impl Recent {
     pub fn load() -> Self {
         let dir = std::env::var_os("LOCALAPPDATA")
@@ -55,9 +62,22 @@ impl Recent {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|d| PathBuf::from(d).join(".local/state")));
         dir.filter(|d| d.is_absolute())
-            .map_or_else(Self::default, |dir| {
-                Self::read(dir.join("MaxHeadRoomEffect/recent.json"))
-            })
+            .map_or_else(Self::default, |dir| Self::from_root(&dir))
+    }
+
+    fn from_root(root: &Path) -> Self {
+        let dir = root.join("GlitchBox");
+        let old = root.join("MaxHeadRoomEffect");
+        for name in ["recent.json", "export-names.json"] {
+            let target = dir.join(name);
+            if target.exists() || !old.join(name).is_file() {
+                continue;
+            }
+            if let Err(e) = migrate(&dir, &old.join(name), &target) {
+                eprintln!("Could not migrate {name}: {e}");
+            }
+        }
+        Self::read(dir.join("recent.json"))
     }
     pub(super) fn read(file: PathBuf) -> Self {
         // Never probe removable or network drives while opening the menu.
@@ -224,6 +244,26 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn migration_keeps_originals_and_respects_new_preferences() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let path = d.path().join("Видео.mhr");
+        let old = Recent::read(d.path().join("MaxHeadRoomEffect/recent.json"));
+        let mut legacy = old;
+        legacy.remember(&path)?;
+        legacy.store_export_name(&path, Some("Клип"))?;
+        let mut current = Recent::from_root(d.path());
+        assert_eq!(current.entries, legacy.entries);
+        assert_eq!(current.export_name(&path).as_deref(), Some("Клип"));
+        current.clear()?;
+        current.store_export_name(&path, Some("Новый"))?;
+        let next = Recent::from_root(d.path());
+        assert!(next.entries.is_empty());
+        assert_eq!(next.export_name(&path).as_deref(), Some("Новый"));
+        assert_eq!(legacy.export_name(&path).as_deref(), Some("Клип"));
+        assert_eq!(Recent::read(legacy.file.unwrap()).entries, vec![path]);
+        Ok(())
+    }
     #[test]
     fn ten_unique_files_survive_restart_and_clear() -> Result<()> {
         let dir = tempfile::tempdir()?;

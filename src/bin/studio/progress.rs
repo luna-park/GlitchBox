@@ -1,6 +1,6 @@
 use super::{BG, CONTROL, LIME, MUTED, Ui, WHITE, egui};
 use egui::{Align2, FontId, Rect, Shape, Stroke, Vec2};
-use max_headroom_effect::{Job, Progress, Unit};
+use glitchbox::{Job, Progress, Unit};
 use std::time::Duration;
 
 fn time(s: u64) -> String {

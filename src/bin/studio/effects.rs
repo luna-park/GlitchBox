@@ -1,6 +1,6 @@
 use super::{CONTROL, LIME, Ui, WHITE, egui, rect};
 use egui::{Color32 as C, RichText};
-use max_headroom_effect::{Effect, Settings};
+use glitchbox::{Effect, Settings};
 
 pub fn color(effect: Effect) -> C {
     match effect {
@@ -193,7 +193,7 @@ fn mix_controls(ui: &mut Ui, s: &mut Settings) {
     }
 }
 use super::{MUTED, button, text};
-use max_headroom_effect::insert::{Kind, Options};
+use glitchbox::insert::{Kind, Options};
 pub fn modes(ui: &mut Ui, x: f32, y: f32, o: &mut Options) {
     for (i, kind) in Kind::ALL.into_iter().enumerate() {
         let caption = match kind {
@@ -286,7 +286,7 @@ pub fn insert_panel(ui: &mut Ui, x: f32, s: &mut Settings) {
         },
     );
 }
-use max_headroom_effect::FreezeStyle;
+use glitchbox::FreezeStyle;
 pub fn freeze_button(ui: &mut Ui, x: f32, style: &mut FreezeStyle, frames: Option<usize>) {
     let caption = format!("Стиль {}/5", style.count());
     let r = ui.place(

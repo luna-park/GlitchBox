@@ -11,11 +11,11 @@ mod selection;
 mod tests;
 use anyhow::Result;
 use eframe::egui::{self, Align2, Color32 as C, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
-use max_headroom_effect::{Job, Settings};
+use glitchbox::{Job, Settings};
 use player::Clip;
 use std::{path::PathBuf, sync::Arc, thread, time::Duration};
 
-const APP_NAME: &str = "Max Headroom Effects";
+const APP_NAME: &str = "GlitchBox";
 const BG: C = C::from_rgb(16, 18, 21);
 const PANEL: C = C::from_rgb(28, 31, 36);
 const CONTROL: C = C::from_rgb(45, 50, 58);
@@ -98,7 +98,7 @@ fn default_mix() -> Settings {
         effect: None,
         ..Default::default()
     };
-    settings.mix.freeze = max_headroom_effect::FreezeStyle::all();
+    settings.mix.freeze = glitchbox::FreezeStyle::all();
     settings
 }
 impl Default for Studio {
@@ -287,7 +287,7 @@ impl Studio {
                         let pauses = c
                             .events
                             .iter()
-                            .filter(|e| matches!(e.effect, max_headroom_effect::Effect::Insert(_)))
+                            .filter(|e| matches!(e.effect, glitchbox::Effect::Insert(_)))
                             .count();
                         format!(
                             "Mix   /   На речи: {}   /   В паузах: {}   /   Seed {}",
@@ -296,7 +296,7 @@ impl Studio {
                             s.seed
                         )
                     }
-                    Some(s) if matches!(s.effect, Some(max_headroom_effect::Effect::Insert(_))) => {
+                    Some(s) if matches!(s.effect, Some(glitchbox::Effect::Insert(_))) => {
                         if c.events.is_empty() {
                             "Нет подходящих пауз или фрагментов. Проверьте расстояние и вероятность.".into()
                         } else {
@@ -368,8 +368,8 @@ impl Studio {
                 14.,
                 MUTED,
                 match s.effect {
-                    Some(max_headroom_effect::Effect::Reverse) => "Циклы назад и вперёд",
-                    Some(max_headroom_effect::Effect::Freeze) => "Длительность / число отрезков",
+                    Some(glitchbox::Effect::Reverse) => "Циклы назад и вперёд",
+                    Some(glitchbox::Effect::Freeze) => "Длительность / число отрезков",
                     _ => "Интенсивность / повторы",
                 },
             );
@@ -398,7 +398,7 @@ impl Studio {
                     s.copies = n;
                 }
             }
-            if s.effect == Some(max_headroom_effect::Effect::Micro) {
+            if s.effect == Some(glitchbox::Effect::Micro) {
                 text(ui, x, 409., 14., MUTED, "Длина зависит от частоты кадров");
                 for n in 1..=2 {
                     if button(

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
@@ -40,7 +41,10 @@ fn page(json: &str) -> Result<String> {
         }
     }
     // Never let a string in a local report close the data script.
-    Ok(include_str!("review.html").replace("__PLAN__", &json.replace('<', "\\u003c")))
+    let icon = STANDARD.encode(include_bytes!("../assets/brand/tv.png"));
+    Ok(include_str!("review.html")
+        .replace("__TV__", &icon)
+        .replace("__PLAN__", &json.replace('<', "\\u003c")))
 }
 
 pub fn create(dir: &Path) -> Result<()> {

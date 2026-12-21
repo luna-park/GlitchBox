@@ -9,7 +9,7 @@ root = Path(__file__).parent / "runs"
 root.mkdir(exist_ok=True)
 d = Path(tempfile.mkdtemp(dir=root))
 print(d, flush=True)
-exe = Path("target/debug/max-headroom-effect.exe")
+exe = Path("target/debug/glitchbox-cli.exe")
 
 
 def ff(*args, data=None):

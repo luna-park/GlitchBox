@@ -1,6 +1,6 @@
 use super::{Clip, LIME, MUTED, Ui, WHITE, button, clock, rect, text};
 use eframe::egui::{self, Color32 as C, Rect};
-use max_headroom_effect::{Job, Settings, manual::Analysis};
+use glitchbox::{Job, Settings, manual::Analysis};
 use std::{ops::Range, sync::Arc, thread, time::Duration};
 
 struct Pending {

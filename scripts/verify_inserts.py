@@ -162,7 +162,7 @@ def main():
                   "jitter,glitch,audio", "jitter,loop,zoom,glitch,audio")]
     for name, mode, timing, probability, ms, seed in cases:
         out = folder/name
-        cli = "target/release/max-headroom-effect.exe"
+        cli = "target/release/glitchbox-cli.exe"
         if "--freeze" in sys.argv[3:]:
             sp.check_call([cli, "generate", source, out, str(seed), "D", "4", "2",
                            str(ms), "freeze", "2", "all", mode])
