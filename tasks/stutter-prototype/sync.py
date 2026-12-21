@@ -55,14 +55,14 @@ for case, expr, duration in [("markers", "if(eq(mod(n,1920),480),0.9,0)", "16"),
     print(len(ids), "frames, max drift ms", abs(drift).max(), "first/middle/last", drift[[0,len(ids)//2,-1]])
     assert abs(drift).max() < 1
 
-# A mixed plan must reproduce each frame and its corresponding audio operation.
+# Mode E remains an unrestricted control for individual effects. Mix requires speech.
 def verify_effects(mode, micro_frames, copies):
     folder = d / (mode + str(micro_frames))
     sp.check_call([exe, "generate", d/"markers.mp4", folder, "42", "E", "4",
                    str(copies), "160", mode, str(micro_frames)])
     events = json.loads((folder/"plan.json").read_text())["variants"]["E"]
     kinds = {e["effect"] for e in events}
-    assert kinds == ({"stutter", "reverse", "freeze", "micro"} if mode == "mix" else {mode})
+    assert kinds == (set() if mode == "mix" else {mode})
     ids, pulses = [], []
     last = 0
     for event in events:
@@ -102,6 +102,7 @@ def verify_effects(mode, micro_frames, copies):
 
 
 verify_effects("mix", 2, 2)
+verify_effects("stutter", 2, 2)
 verify_effects("micro", 1, 3)
 verify_effects("reverse", 2, 1)
 verify_effects("freeze", 2, 3)

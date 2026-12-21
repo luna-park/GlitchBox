@@ -177,11 +177,13 @@ impl Analysis {
         if first >= last {
             return Ok(None);
         }
-        let events = if matches!(settings.effect, Some(crate::Effect::Insert(_))) {
-            assemble(&self.times, &self.search().generate(first..last, settings))?
-        } else {
-            super::plan::plan_between(&self.signals, &self.times, settings, first, last)
-        };
+        let events = super::plan::compose(
+            &self.signals,
+            &self.times,
+            &self.pixels,
+            settings,
+            first..last,
+        )?;
         if events.is_empty() {
             return Ok(None);
         }
@@ -274,5 +276,114 @@ mod tests {
         assert!(p[1].start >= 20 && p[2].end <= 220);
         assert_eq!(p, run(s));
         assert_ne!(p, run(Settings { seed: 43, ..s }));
+    }
+}
+
+#[cfg(test)]
+mod mix_tests {
+    use super::*;
+    use crate::model::Signals;
+    use crate::{Effect, Settings};
+    fn fixture() -> Analysis {
+        let times = (0..=500).map(|i| i as f64 / 25.).collect();
+        let mut signals = Signals {
+            vad: vec![0.95; 625],
+            rms: vec![0.1; 1000],
+            poses: vec![3; 1000],
+            curves: vec![[0.1; 3]; 1000],
+        };
+        for start in [2, 6, 10, 14, 18] {
+            signals.vad[start * 1000 / 32..(start + 1) * 1000 / 32].fill(0.);
+            signals.rms[start * 50..(start + 1) * 50].fill(0.);
+        }
+        Analysis {
+            times,
+            signals,
+            pixels: vec![0; 500 * 32 * 18],
+        }
+    }
+    #[test]
+    fn every_nonempty_mix_respects_membership_and_offsets() {
+        let a = fixture();
+        for mask in 0u32..32 {
+            let mut s = Settings {
+                effect: None,
+                mode: 'E',
+                ..Default::default()
+            };
+            s.insert.probability = 100;
+            s.insert.extend = true;
+            s.mix.random_insert = mask & 16 != 0;
+            s.mix.speech = std::array::from_fn(|i| mask & (1 << i) != 0);
+            if mask == 0 {
+                assert!(!s.can_generate());
+                assert!(s.validate().is_ok());
+                assert!(crate::plan::compose(&a.signals, &a.times, &a.pixels, s, 0..500).is_err());
+                continue;
+            }
+            let plan = || crate::plan::compose(&a.signals, &a.times, &a.pixels, s, 0..500).unwrap();
+            let events = plan();
+            assert_eq!(events, plan());
+            let mut last = 0;
+            let mut shift = 0.;
+            let mut seen = 0;
+            for e in events {
+                assert!(last <= e.start);
+                last = e.end;
+                let at = if matches!(e.effect, Effect::Insert(_)) {
+                    seen |= 16;
+                    assert!((e.start % 100) >= 50 && (e.start % 100) < 75);
+                    e.start
+                } else {
+                    seen |= 1 << Effect::ALL.iter().position(|&x| x == e.effect).unwrap();
+                    assert!((e.start..e.end).all(|i| !(50..75).contains(&(i % 100))));
+                    e.end
+                };
+                assert!((e.first_insert_s - a.times[at] - shift).abs() < 0.00001);
+                shift += e.added_seconds();
+            }
+            assert_eq!(seen, mask);
+        }
+    }
+    #[test]
+    fn selection_preserves_neighbors_and_no_pause_does_not_invent_an_insert() {
+        let mut a = fixture();
+        let mut s = Settings {
+            effect: None,
+            ..Default::default()
+        };
+        s.insert.probability = 100;
+        let edge = Block {
+            start: 1,
+            end: 3,
+            copies: 1,
+            effect: Effect::Reverse,
+        };
+        let end = Block {
+            start: 495,
+            end: 499,
+            ..edge
+        };
+        let p = a.replace(&[edge, end], 30..480, s).unwrap().unwrap();
+        assert_eq!(p[0], edge);
+        assert_eq!(p.last(), Some(&end));
+        assert!(
+            p[1..p.len() - 1]
+                .iter()
+                .all(|b| b.start >= 30 && b.end <= 480)
+        );
+        assert!(p.iter().any(|b| matches!(b.effect, Effect::Insert(_))));
+        assert!(
+            p[1..p.len() - 1]
+                .iter()
+                .any(|b| !matches!(b.effect, Effect::Insert(_)))
+        );
+        a.signals.vad.fill(0.9);
+        a.signals.rms.fill(0.1);
+        let p = a.replace(&[], 0..500, s).unwrap().unwrap();
+        assert!(p.iter().all(|b| !matches!(b.effect, Effect::Insert(_))));
+        a.signals.vad.fill(0.);
+        a.signals.rms.fill(0.);
+        assert!(a.replace(&[], 0..500, s).unwrap().is_none());
     }
 }

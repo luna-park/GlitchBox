@@ -188,10 +188,7 @@ impl Selection {
                 clock(c.times[range.end])
             ),
         );
-        if matches!(
-            self.settings.effect,
-            Some(max_headroom_effect::Effect::Insert(_))
-        ) {
+        if self.settings.only_inserts() {
             text(ui, x, 300., 14., WHITE, "Поиск пауз внутри выделения");
         } else {
             for (i, key) in ('A'..='E').enumerate() {
@@ -221,7 +218,7 @@ impl Selection {
             rect(x, 372., 262., 38.),
             "Пересоздать в выделении",
             true,
-            self.anchor.is_none(),
+            self.anchor.is_none() && self.settings.can_generate(),
         ) {
             c.pause();
             if self.cache.is_some() {
@@ -230,7 +227,9 @@ impl Selection {
             self.analyze(c);
             ui.ctx().request_repaint();
         }
-        let hint = if self.message.is_empty() {
+        let hint = if !self.settings.can_generate() {
+            "Выберите эффекты в «Составе»"
+        } else if self.message.is_empty() {
             "Блоки на границах сохраняются"
         } else {
             self.message.as_str()

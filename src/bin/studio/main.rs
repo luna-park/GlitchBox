@@ -220,6 +220,19 @@ impl Studio {
                     Some(_) if manual => {
                         format!("Ручной монтаж   /   Эффектов: {}", c.events.len())
                     }
+                    Some(s) if s.effect.is_none() => {
+                        let pauses = c
+                            .events
+                            .iter()
+                            .filter(|e| matches!(e.effect, max_headroom_effect::Effect::Insert(_)))
+                            .count();
+                        format!(
+                            "Mix   /   На речи: {}   /   В паузах: {}   /   Seed {}",
+                            c.events.len() - pauses,
+                            pauses,
+                            s.seed
+                        )
+                    }
                     Some(s) if matches!(s.effect, Some(max_headroom_effect::Effect::Insert(_))) => {
                         if c.events.is_empty() {
                             "Нет подходящих пауз или фрагментов. Проверьте расстояние и вероятность.".into()
@@ -251,7 +264,7 @@ impl Studio {
     fn controls(&mut self, ui: &mut Ui, x: f32, h: f32) {
         let s = &mut self.settings;
         effects::settings(ui, x, s);
-        if matches!(s.effect, Some(max_headroom_effect::Effect::Insert(_))) {
+        if s.only_inserts() {
             effects::insert_panel(ui, x, s)
         } else {
             text(ui, x, 153., 14., MUTED, "Алгоритм");
@@ -370,7 +383,7 @@ impl Studio {
             rect(x, h - 93., 262., 48.),
             "Создать эффект",
             true,
-            self.source.is_some(),
+            self.source.is_some() && s.can_generate(),
         ) {
             self.start(true)
         }
@@ -586,7 +599,9 @@ impl Studio {
             self.status = format!("{e:#}")
         }
         let tip;
-        let status = if stale && idle {
+        let status = if idle && !self.settings.can_generate() {
+            "Выберите хотя бы один эффект в меню «Состав»."
+        } else if stale && idle {
             tip = format!(
                 "{}  /  Настройки изменились. Создайте эффект заново.",
                 self.status

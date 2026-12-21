@@ -645,7 +645,7 @@ fn mixed_edit_project() {
     app.save_project(&file, false).unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&std::fs::read(&file).unwrap()).unwrap()["version"],
-        3
+        4
     );
     let mut restored = Studio::default();
     restored.open(file);
@@ -746,4 +746,90 @@ fn random_insert_roundtrip() {
         restored.status
     );
     c.save(&dir.path().join("result.mp4")).unwrap();
+}
+#[test]
+fn mix_checkboxes() {
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    click(&ctx, &mut app, 990., 111.);
+    press_label(&ctx, &mut app, "Mix / все эффекты");
+    assert!(app.settings.effect.is_none());
+    assert_eq!(app.settings.mix.count(), 5);
+    click(&ctx, &mut app, 1070., 111.);
+    for name in ["Stutter", "Micro Stutter", "Freeze", "Reverse"] {
+        press_label(&ctx, &mut app, name);
+    }
+    assert!(app.settings.only_inserts());
+    press_label(&ctx, &mut app, "Random Insert");
+    assert_eq!(app.settings.mix.count(), 0);
+    assert!(!app.settings.can_generate());
+    press_label(&ctx, &mut app, "Готово");
+    app.source = Some("test.mp4".into());
+    click(&ctx, &mut app, 980., 666.);
+    assert!(app.work.is_none());
+    click(&ctx, &mut app, 1070., 111.);
+    press_label(&ctx, &mut app, "Freeze");
+    assert!(app.settings.can_generate());
+    assert!(!app.settings.uses_inserts());
+    assert_eq!(
+        app.settings.mix.local().collect::<Vec<_>>(),
+        [max_headroom_effect::Effect::Freeze]
+    );
+    press_label(&ctx, &mut app, "Включить все 5");
+    press_label(&ctx, &mut app, "Готово");
+    assert_eq!(app.settings.mix.count(), 5);
+}
+#[test]
+#[ignore = "Requires STUDIO_INPUT pointing at a short video with speech, pauses and FFmpeg"]
+fn unified_mix_roundtrip() {
+    use max_headroom_effect::{Effect, manual::Block};
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    app.open(std::env::var_os("STUDIO_INPUT").unwrap().into());
+    wait(&mut app);
+    click(&ctx, &mut app, 990., 111.);
+    press_label(&ctx, &mut app, "Mix / все эффекты");
+    app.settings.insert.probability = 100;
+    app.settings.insert.extend = true;
+    app.settings.mix.speech = [false; 4];
+    app.settings.mix.random_insert = false;
+    click(&ctx, &mut app, 980., 666.);
+    assert!(app.work.is_none() && app.clip.as_ref().unwrap().settings.is_none());
+    app.settings.mix.random_insert = true;
+    app.settings.mix.speech = [true, false, false, true];
+    let original = app.clip.as_ref().unwrap().times.len();
+    click(&ctx, &mut app, 980., 666.);
+    wait(&mut app);
+    let c = app.clip.as_ref().unwrap();
+    let expected = c.events.iter().map(Block::from).collect::<Vec<_>>();
+    assert!(
+        expected
+            .iter()
+            .any(|b| matches!(b.effect, Effect::Insert(_)))
+    );
+    assert!(expected.iter().any(|b| b.effect == Effect::Stutter));
+    assert!(expected.iter().any(|b| b.effect == Effect::Reverse));
+    assert!(expected.iter().all(|b| matches!(
+        b.effect,
+        Effect::Stutter | Effect::Reverse | Effect::Insert(_)
+    )));
+    let frames = original
+        + expected
+            .iter()
+            .map(|b| (b.end - b.start) * b.copies * b.effect.passes())
+            .sum::<usize>();
+    assert_eq!(c.times.len(), frames);
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("mix.mhr");
+    app.save_project(&path, false).unwrap();
+    let mut loaded = Studio::default();
+    loaded.open(path);
+    wait(&mut loaded);
+    assert_eq!(loaded.settings, app.settings);
+    assert_eq!(loaded.editor.as_ref().unwrap().blocks(), expected);
+    click(&ctx, &mut loaded, 980., 676.);
+    wait(&mut loaded);
+    let out = loaded.clip.as_ref().unwrap();
+    assert_eq!(out.times.len(), frames);
+    out.save(&folder.path().join("unified.mp4")).unwrap();
 }

@@ -8,7 +8,7 @@ mod plan;
 pub mod review;
 use anyhow::{Context, Result, ensure};
 pub use job::Job;
-pub use plan::{Event, Settings};
+pub use plan::{Event, Mix, Settings};
 use serde_json::{Value, json};
 use std::{env, fs, path::Path, process::Command};
 
@@ -282,6 +282,7 @@ pub fn generate(
     compare: bool,
 ) -> Result<Vec<Event>> {
     settings.validate()?;
+    ensure!(settings.can_generate(), "Выберите хотя бы один эффект Mix");
     let seed = settings.seed;
     ensure!(!dir.exists(), "Выберите новый каталог для результатов");
     let (t, delta) = timeline(job, input)?;
@@ -293,19 +294,23 @@ pub fn generate(
     }
     fs::create_dir(dir)?;
 
+    let pixels = if settings.uses_inserts() {
+        insert::thumbnails(job, input, t.len() - 1)?
+    } else {
+        vec![]
+    };
     let mut variants = std::collections::BTreeMap::new();
     for mode in 'A'..='E' {
         if !compare && mode != settings.mode {
             continue;
         }
-        let events = if matches!(settings.effect, Some(Effect::Insert(_))) {
-            let frames = t.len() - 1;
-            let pixels = insert::thumbnails(job, input, frames)?;
-            let blocks = insert::Search::new(&t, &signals, &pixels).generate(0..frames, settings);
-            manual::assemble(&t, &blocks)?
-        } else {
-            plan::plan(&signals, &t, Settings { mode, ..settings })
-        };
+        let events = plan::compose(
+            &signals,
+            &t,
+            &pixels,
+            Settings { mode, ..settings },
+            0..t.len() - 1,
+        )?;
         println!("{mode}: {} events", events.len());
         variants.insert(mode, events);
     }

@@ -67,8 +67,36 @@ pub(crate) fn random(seed: &mut u64) -> u64 {
     *seed >> 16
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct Mix {
+    /// In Effect::ALL order. Insertions use a separate pause detector.
+    pub speech: [bool; 4],
+    pub random_insert: bool,
+}
+impl Default for Mix {
+    fn default() -> Self {
+        Self {
+            speech: [true; 4],
+            random_insert: true,
+        }
+    }
+}
+impl Mix {
+    pub fn count(self) -> usize {
+        self.speech.iter().filter(|&&b| b).count() + usize::from(self.random_insert)
+    }
+    pub fn local(self) -> impl Iterator<Item = Effect> {
+        Effect::ALL
+            .into_iter()
+            .zip(self.speech)
+            .filter_map(|(e, on)| on.then_some(e))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub struct Settings {
+    #[serde(default)]
+    pub mix: Mix,
     #[serde(default)]
     pub insert: crate::insert::Options,
     /// None selects a seeded mixture. Legacy documents always use Stutter.
@@ -91,6 +119,7 @@ fn default_frames() -> usize {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            mix: Mix::default(),
             effect: default_effect(),
             insert: Default::default(),
             micro_frames: default_frames(),
@@ -103,8 +132,19 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub fn can_generate(&self) -> bool {
+        self.effect.is_some() || self.mix.count() > 0
+    }
+    pub fn uses_inserts(&self) -> bool {
+        matches!(self.effect, Some(Effect::Insert(_)))
+            || self.effect.is_none() && self.mix.random_insert
+    }
+    pub fn only_inserts(&self) -> bool {
+        self.uses_inserts() && (self.effect.is_some() || !self.mix.speech.contains(&true))
+    }
     pub fn validate(&self) -> anyhow::Result<()> {
         self.insert.validate()?;
+
         anyhow::ensure!(
             ('A'..='E').contains(&self.mode)
                 && (2..=12).contains(&self.interval)
@@ -117,18 +157,58 @@ impl Settings {
     }
 }
 
-// One candidate per time slot, with a guard band on each side.
+// Use the same timeline for automatic edits, CLI exports and region regeneration.
+pub(super) fn compose(
+    s: &Signals,
+    t: &[f64],
+    pixels: &[u8],
+    settings: Settings,
+    range: std::ops::Range<usize>,
+) -> anyhow::Result<Vec<Event>> {
+    anyhow::ensure!(settings.can_generate(), "Выберите хотя бы один эффект Mix");
+    if settings.effect.is_some() && !settings.uses_inserts() {
+        return Ok(plan_between(s, t, settings, range.start, range.end, None));
+    }
+    let search = crate::insert::Search::new(t, s, pixels);
+    let inserts = if settings.uses_inserts() {
+        search.generate(range.clone(), settings)
+    } else {
+        Vec::new()
+    };
+    let mut events = crate::manual::assemble(t, &inserts)?;
+    if settings.only_inserts() {
+        return Ok(events);
+    }
+    let eligible = search.speech_mask(&inserts);
+    let local = plan_between(s, t, settings, range.start, range.end, Some(&eligible));
+    events.extend(local);
+    events.sort_by_key(|e| e.start);
+    // Each path initially measured its offsets in isolation.
+    let mut shift = 0.;
+    for e in &mut events {
+        let at = if matches!(e.effect, Effect::Insert(_)) {
+            e.start
+        } else {
+            e.end
+        };
+        e.first_insert_s = t[at] + shift;
+        shift += e.added_seconds();
+    }
+    Ok(events)
+}
+#[cfg(test)]
 pub fn plan(s: &Signals, t: &[f64], settings: Settings) -> Vec<Event> {
-    plan_between(s, t, settings, 0, t.len() - 1)
+    compose(s, t, &[], settings, 0..t.len() - 1).unwrap()
 }
 
 // Keep absolute source timestamps for model lookups, even for a short selection.
-pub(super) fn plan_between(
+fn plan_between(
     s: &Signals,
     t: &[f64],
     settings: Settings,
     first: usize,
     last: usize,
+    eligible: Option<&[bool]>,
 ) -> Vec<Event> {
     let Settings { mode, mut seed, .. } = settings;
     let origin = t[first];
@@ -138,14 +218,16 @@ pub(super) fn plan_between(
     let mut events = vec![];
     // Independent RNG keeps candidate positions stable when switching effects.
     let mut mix_seed = seed ^ 0x7f4a7c15;
-    let mut order = Effect::ALL;
+    let mut order: Vec<_> = settings.mix.local().collect();
     for slot in 0..slots {
-        if settings.effect.is_none() && events.len().is_multiple_of(4) {
+        if settings.effect.is_none() && events.len().is_multiple_of(order.len()) {
             for i in (1..order.len()).rev() {
                 order.swap(i, (random(&mut mix_seed) % (i + 1) as u64) as usize);
             }
         }
-        let effect = settings.effect.unwrap_or(order[events.len() % 4]);
+        let effect = settings
+            .effect
+            .unwrap_or_else(|| order[events.len() % order.len()]);
         let target = 0.12 + 0.02 * ((random(&mut seed) * 6) >> 48) as f64;
         let copies = 2 + (random(&mut seed) >> 47) as usize;
         let copies = if settings.copies == 0 {
@@ -194,6 +276,9 @@ pub(super) fn plan_between(
                 };
                 let a = t[start];
                 if a < left || !(0.079999..=0.250001).contains(&(b - a)) {
+                    return None;
+                }
+                if eligible.is_some_and(|mask| mask[start..end].contains(&false)) {
                     return None;
                 }
                 let jitter = random(&mut rng) as f32 / (1u64 << 48) as f32;
@@ -296,10 +381,10 @@ fn micro_uses_voiced_frames_before_a_pause() {
 #[test]
 fn seeded_mix_preserves_full_groups_and_offsets() {
     let s = Signals {
-        vad: vec![],
+        vad: vec![1.; 1000],
         poses: vec![],
         curves: vec![],
-        rms: vec![],
+        rms: vec![0.1; 1600],
     };
     let t: Vec<_> = (0..=800).map(|i| i as f64 / 25.).collect();
     let settings = Settings {

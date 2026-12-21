@@ -26,7 +26,12 @@ pub fn choose(
     frames: usize,
     mix: bool,
 ) -> Option<(Option<Effect>, usize)> {
-    let caption = label(current, frames);
+    let width = if current.is_none() { 156. } else { 262. };
+    let caption = if current.is_none() {
+        "Mix"
+    } else {
+        label(current, frames)
+    };
     let button = egui::Button::new(
         RichText::new(format!("{caption}  ⏷"))
             .size(16.)
@@ -34,8 +39,8 @@ pub fn choose(
     )
     .fill(CONTROL)
     .corner_radius(7)
-    .min_size(egui::vec2(262., 36.));
-    let response = ui.place(rect(x, 94., 262., 36.), button);
+    .min_size(egui::vec2(width, 36.));
+    let response = ui.place(rect(x, 94., width, 36.), button);
     let mut choice = None;
     egui::Popup::menu(&response).show(|ui| {
         ui.set_min_width(242.);
@@ -57,7 +62,7 @@ pub fn choose(
                 frames,
                 "Видео и звук назад, затем вперёд",
             ),
-            (None, frames, "Чередование четырёх локальных эффектов"),
+            (None, frames, "Эффекты на речи и вставки в паузах"),
             (
                 Some(Effect::Insert(Default::default())),
                 frames,
@@ -72,7 +77,7 @@ pub fn choose(
                 .color(kind.map_or(WHITE, color))
                 .size(15.);
             if ui
-                .selectable_label(name == caption, text)
+                .selectable_label(name == label(current, frames), text)
                 .on_hover_text(desc)
                 .clicked()
             {
@@ -88,6 +93,90 @@ pub fn settings(ui: &mut Ui, x: f32, s: &mut Settings) {
     if let Some((effect, frames)) = choose(ui, x, s.effect, s.micro_frames, true) {
         s.effect = effect;
         s.micro_frames = frames;
+    }
+    if s.effect.is_none() {
+        let title = format!("Состав {}/5", s.mix.count());
+        let response = ui.place(
+            rect(x + 162., 94., 100., 36.),
+            egui::Button::new(RichText::new(title).size(14.).color(LIME))
+                .fill(CONTROL)
+                .corner_radius(7)
+                .min_size(egui::vec2(100., 36.)),
+        );
+        egui::Popup::menu(&response)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_min_width(260.);
+                mix_controls(ui, s);
+            });
+    }
+}
+fn check(ui: &mut Ui, flag: &mut bool, caption: &str, only: bool) {
+    ui.add_enabled(!only || !*flag, egui::Checkbox::new(flag, caption));
+}
+fn mix_controls(ui: &mut Ui, s: &mut Settings) {
+    ui.horizontal(|ui| {
+        ui.strong("На речи");
+        if ui.button("Включить все 5").clicked() {
+            s.mix = Default::default();
+        }
+    });
+    for (i, effect) in Effect::ALL.into_iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut s.mix.speech[i], effect.label());
+            if effect == Effect::Micro && s.mix.speech[i] {
+                ui.selectable_value(&mut s.micro_frames, 1, "1 кадр");
+                ui.selectable_value(&mut s.micro_frames, 2, "2 кадра");
+            }
+        });
+    }
+    ui.separator();
+    ui.strong("В паузах");
+    ui.checkbox(&mut s.mix.random_insert, "Random Insert");
+    if !s.can_generate() {
+        ui.colored_label(LIME, "Выберите хотя бы один эффект");
+    }
+    if s.mix.random_insert {
+        let o = &mut s.insert;
+        ui.horizontal(|ui| {
+            ui.label("Вероятность");
+            ui.add(egui::Slider::new(&mut o.probability, 0..=100).suffix("%"));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Длина");
+            ui.add(
+                egui::DragValue::new(&mut o.duration_ms)
+                    .range(80..=600)
+                    .suffix(" мс"),
+            );
+            ui.label("Отступ");
+            ui.add(
+                egui::DragValue::new(&mut o.gap_ms)
+                    .range(0..=60000)
+                    .speed(50.)
+                    .suffix(" мс"),
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut o.sound, "Со звуком");
+            ui.checkbox(&mut o.extend, "Удлинить паузу");
+        });
+        ui.collapsing("Режимы Random Insert", |ui| {
+            egui::Grid::new("insert-modes")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    for (i, kind) in Kind::ALL.into_iter().enumerate() {
+                        let single = o.allowed.iter().filter(|&&b| b).count() == 1;
+                        check(ui, &mut o.allowed[i], kind.name(), single);
+                        if i % 2 == 1 {
+                            ui.end_row()
+                        }
+                    }
+                });
+        });
+    }
+    if ui.button("Готово").clicked() {
+        ui.close()
     }
 }
 use super::{MUTED, button, text};

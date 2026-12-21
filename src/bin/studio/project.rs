@@ -60,7 +60,7 @@ pub(super) fn is_project(path: &Path) -> bool {
 impl Project {
     fn validate(&self) -> Result<()> {
         ensure!(
-            matches!(self.version, 1..=3),
+            matches!(self.version, 1..=4),
             "Неподдерживаемая версия проекта: {}",
             self.version
         );
@@ -119,6 +119,13 @@ impl Restore {
         );
         let mut project: Project =
             serde_json::from_slice(&contents).context("Не удалось прочитать проект .mhr")?;
+        if project.version < 4 {
+            for settings in [&mut project.settings, &mut project.region_settings] {
+                if settings.effect.is_none() {
+                    settings.mix.random_insert = false;
+                }
+            }
+        }
         project.validate()?;
         if !project.source.is_absolute() {
             project.source = path
@@ -204,7 +211,7 @@ impl Studio {
                 .map(|_| clip.events.iter().map(Block::from).collect())
         });
         let p = Project {
-            version: 3,
+            version: 4,
             source,
             sha256: src.sha256.clone(),
             frames: src.times.len() - 1,
@@ -342,10 +349,27 @@ mod tests {
         }
     }
     #[test]
+    fn old_mix_keeps_its_four_effects() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.mhr");
+        let mut old = serde_json::to_value(sample()).unwrap();
+        old["version"] = serde_json::json!(3);
+        for field in ["settings", "region_settings"] {
+            old[field]["effect"] = serde_json::Value::Null;
+            old[field].as_object_mut().unwrap().remove("mix");
+        }
+        fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let data = Restore::read(&path).unwrap().project;
+        for s in [data.settings, data.region_settings] {
+            assert_eq!(s.mix.count(), 4);
+            assert!(!s.uses_inserts());
+        }
+    }
+    #[test]
     fn invalid_project_data() {
         let mut p = sample();
         p.validate().unwrap();
-        p.version = 4;
+        p.version = 5;
         assert!(p.validate().is_err());
         p = sample();
         p.blocks.as_mut().unwrap().push(Block {

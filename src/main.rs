@@ -49,8 +49,8 @@ fn main() -> Result<()> {
     }
     let compare = (4..=5).contains(&a.len()) && a[1] == "compare";
     ensure!(
-        compare || ((9..=11).contains(&a.len()) && a[1] == "generate"),
-        "Usage: compare INPUT NEW_DIRECTORY [SEED] | generate INPUT NEW_DIRECTORY SEED MODE INTERVAL_S COPIES LENGTH_MS [stutter|micro|freeze|reverse|mix] [MICRO_FRAMES] | insert INPUT NEW_DIRECTORY SEED DURATION_MS PROBABILITY GAP_MS MODES keep|extend sound|mute | review DIRECTORY"
+        compare || ((9..=12).contains(&a.len()) && a[1] == "generate"),
+        "Usage: compare INPUT NEW_DIRECTORY [SEED] | generate INPUT NEW_DIRECTORY SEED MODE INTERVAL_S COPIES LENGTH_MS [stutter|micro|freeze|reverse|mix] [MICRO_FRAMES] [MIX_TYPES] | insert INPUT NEW_DIRECTORY SEED DURATION_MS PROBABILITY GAP_MS MODES keep|extend sound|mute | review DIRECTORY"
     );
     let mut settings = Settings {
         seed: a.get(4).map_or(Ok(42), |v| v.parse())?,
@@ -74,6 +74,21 @@ fn main() -> Result<()> {
         }
         if let Some(n) = a.get(10) {
             settings.micro_frames = n.parse()?;
+        }
+        if let Some(types) = a.get(11) {
+            ensure!(settings.effect.is_none(), "MIX_TYPES requires mix");
+            settings.mix.speech.fill(false);
+            settings.mix.random_insert = false;
+            for name in types.split(',') {
+                match name {
+                    "insert" => settings.mix.random_insert = true,
+                    "stutter" => settings.mix.speech[0] = true,
+                    "micro" => settings.mix.speech[1] = true,
+                    "freeze" => settings.mix.speech[2] = true,
+                    "reverse" => settings.mix.speech[3] = true,
+                    _ => anyhow::bail!("Unknown Mix effect: {name}"),
+                }
+            }
         }
     }
     generate(&Job::default(), &a[2], Path::new(&a[3]), settings, compare)?;

@@ -29,12 +29,38 @@ def verify(plan, original, path, rate):
     events = plan["variants"]["D"]
     assert events, "The fixture must contain enough speech and pauses"
     kinds = []
+    last = shift = 0
+    for e in events:
+        start, end = e["start"], e["end"]
+        assert last <= start < end <= len(v)
+        last = end
+        local = isinstance(e["effect"], str)
+        at = end if local else start
+        assert abs(e["first_insert_s"]*rate - (at + shift)) < 0.01
+        if local:
+            shift += (end-start)*e["copies"]*(2 if e["effect"] == "reverse" else 1)
+        elif e["effect"]["insert"]["extend"]:
+            shift += end-start
     for e in reversed(events):
         start, end = e["start"], e["end"]
+        if isinstance(e["effect"], str):
+            kind = e["effect"]
+            kinds.append(kind)
+            donor = np.arange(start, end)
+            sound = a[donor]
+            if kind == "reverse":
+                donor = np.concatenate([donor[::-1], donor])
+                sound = np.concatenate([sound[::-1, ::-1], sound])
+            elif kind == "freeze":
+                donor.fill(end-1)
+                sound = np.zeros_like(sound)
+            ids[end:end] = donor.tolist()*e["copies"]
+            audio = np.concatenate([audio[:end]] + [sound]*e["copies"] + [audio[end:]])
+            continue
         ins = e["effect"]["insert"]
         n, d = end-start, ins["donor"]
         kind = ins["kind"]
-        kinds.append(kind)
+        kinds.append("insert/" + kind)
         gap = max(start-d-n, d-end) / rate
         assert gap >= ins["gap_ms"] / 1000 - 0.00001
         donor = np.arange(d, d+n)
@@ -88,20 +114,27 @@ def main():
     assert num % den == 0 and 48000 % rate == 0
     original = media(source, 48000//rate, float(a["start_time"])-float(v["start_time"]))
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
-    for name, mode, timing, probability, ms, seed in [
+    cases = [
         ("Pause", "stutter,microfreeze,silent", "keep", 75, 300, 42),
         ("Mix", "mix", "keep", 65, 260, 42),
         ("Silent", "silent", "keep", 80, 320, 55),
         ("Extend", "stutter,microfreeze,micro", "extend", 55, 240, 73),
-    ]:
+    ]
+    if "--mix" in sys.argv[3:]:
+        cases = [("Unified", "mix", "keep", 65, 160, 42)]
+    for name, mode, timing, probability, ms, seed in cases:
         out = folder/name
-        sp.check_call(["target/release/max-headroom-effect.exe", "insert", source, out,
-                       str(seed), str(ms), str(probability), "2000", mode, timing, "sound"])
+        cli = "target/release/max-headroom-effect.exe"
+        if name == "Unified":
+            sp.check_call([cli, "generate", source, out, str(seed), "D", "4", "2", str(ms), "mix"])
+        else:
+            sp.check_call([cli, "insert", source, out, str(seed), str(ms), str(probability),
+                           "2000", mode, timing, "sound"])
         plan = json.loads((out/"plan.json").read_text())
         verify(plan, original, out/"D.mp4", rate)
         blocks = [{k: e[k] for k in ("start", "end", "effect", "copies")}
                   for e in plan["variants"]["D"]]
-        project = dict(source=str(source), version=3, frames=len(original[0]), sha256=digest,
+        project = dict(source=str(source), version=4, frames=len(original[0]), sha256=digest,
                        cursor=0, settings=plan["settings"], region_settings=plan["settings"],
                        blocks=blocks, selection=None)
         (out/(name+".mhr")).write_text(json.dumps(project, ensure_ascii=False, indent=2),

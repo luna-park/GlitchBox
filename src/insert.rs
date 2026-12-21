@@ -198,6 +198,16 @@ impl<'a> Search<'a> {
             speech,
         }
     }
+    pub(crate) fn speech_mask(&self, inserts: &[Block]) -> Vec<bool> {
+        let mut eligible = self.speech.clone();
+        for quiet in &self.quiet {
+            eligible[quiet.clone()].fill(false)
+        }
+        for block in inserts {
+            eligible[block.start..block.end].fill(false)
+        }
+        eligible
+    }
     fn difference(&self, a: usize, b: usize) -> u32 {
         let frame = |i: usize| &self.pixels[i * PIXELS..(i + 1) * PIXELS];
         frame(a)

@@ -183,8 +183,12 @@ impl Editor {
             return;
         }
         let opts = self.selection.settings;
+        if !opts.can_generate() || opts.only_inserts() {
+            return;
+        }
         let effect = opts.effect.unwrap_or_else(|| {
-            Effect::ALL[(opts.seed as usize).wrapping_add(i) % Effect::ALL.len()]
+            let local: Vec<_> = opts.mix.local().collect();
+            local[(opts.seed as usize).wrapping_add(i) % local.len()]
         });
         let end = if effect == Effect::Micro {
             (start + opts.micro_frames).min(limit)
@@ -378,7 +382,7 @@ impl Editor {
             }
         }
         let count = self.state.blocks.len();
-        let insert = matches!(self.selection.settings.effect, Some(Effect::Insert(_)));
+        let insert = self.selection.settings.only_inserts();
         if let Some(i) = self
             .state
             .selected
@@ -433,7 +437,7 @@ impl Editor {
                 "+ Добавить у курсора"
             },
             false,
-            true,
+            self.selection.settings.can_generate(),
         ) {
             c.pause();
             self.selection.clear();
