@@ -22,7 +22,7 @@ impl From<&Event> for Block {
     }
 }
 
-fn assemble(t: &[f64], blocks: &[Block]) -> Result<Vec<Event>> {
+pub(crate) fn assemble(t: &[f64], blocks: &[Block]) -> Result<Vec<Event>> {
     let mut prev = 0;
     let mut shift = 0.;
     let mut events = Vec::with_capacity(blocks.len());
@@ -41,6 +41,16 @@ fn assemble(t: &[f64], blocks: &[Block]) -> Result<Vec<Event>> {
                 && (1..=5).contains(&copies),
             "Проверьте границы и количество повторов"
         );
+        let mut at = end;
+        let mut reason = "manual".to_string();
+        if let crate::Effect::Insert(ins) = effect {
+            ensure!(
+                copies == 1 && ins.compatible(t, start, end),
+                "Несовместимые границы вставки или расстояние до фрагмента"
+            );
+            at = start;
+            reason = format!("{} donor={:.6}s", ins.kind.name(), t[ins.donor]);
+        }
         let source_s = [t[start], t[end]];
         events.push(Event {
             effect,
@@ -48,8 +58,8 @@ fn assemble(t: &[f64], blocks: &[Block]) -> Result<Vec<Event>> {
             end,
             copies,
             source_s,
-            first_insert_s: t[end] + shift,
-            reason: "manual".into(),
+            first_insert_s: t[at] + shift,
+            reason,
         });
         shift += events.last().unwrap().added_seconds();
         prev = end;
@@ -57,6 +67,9 @@ fn assemble(t: &[f64], blocks: &[Block]) -> Result<Vec<Event>> {
     Ok(events)
 }
 
+pub fn validate(times: &[f64], blocks: &[Block]) -> Result<()> {
+    assemble(times, blocks).map(|_| ())
+}
 pub fn apply(job: &Job, input: &str, path: &Path, blocks: &[Block]) -> Result<Vec<Event>> {
     let (t, offset) = timeline(job, input)?;
     let events = assemble(&t, blocks)?;
@@ -105,6 +118,7 @@ fn variable_pts_and_invalid_edits() {
 pub struct Analysis {
     times: Vec<f64>,
     signals: super::model::Signals,
+    pixels: Vec<u8>,
 }
 impl Analysis {
     pub fn load(job: &Job, source: &Path) -> Result<Self> {
@@ -114,9 +128,28 @@ impl Analysis {
         let (times, delta) = timeline(job, input)?;
         let sound = audio(delta, *times.last().unwrap());
         let signals = super::analyze(job, input, &sound)?;
-        Ok(Self { times, signals })
+        let pixels = crate::insert::thumbnails(job, input, times.len() - 1)?;
+        Ok(Self {
+            times,
+            signals,
+            pixels,
+        })
     }
 
+    fn search(&self) -> crate::insert::Search<'_> {
+        crate::insert::Search::new(&self.times, &self.signals, &self.pixels)
+    }
+    pub fn reroll(&self, block: Block, seed: u64) -> Option<Block> {
+        self.search().reroll(block, seed)
+    }
+    pub fn pick(&self, range: std::ops::Range<usize>, settings: super::Settings) -> Option<Block> {
+        if range.start >= range.end || range.end >= self.times.len() {
+            return None;
+        }
+        let mut opts = settings;
+        opts.insert.probability = 100;
+        self.search().generate(range, opts).into_iter().next()
+    }
     pub fn replace(
         &self,
         blocks: &[Block],
@@ -144,7 +177,11 @@ impl Analysis {
         if first >= last {
             return Ok(None);
         }
-        let events = super::plan::plan_between(&self.signals, &self.times, settings, first, last);
+        let events = if matches!(settings.effect, Some(crate::Effect::Insert(_))) {
+            assemble(&self.times, &self.search().generate(first..last, settings))?
+        } else {
+            super::plan::plan_between(&self.signals, &self.times, settings, first, last)
+        };
         if events.is_empty() {
             return Ok(None);
         }
@@ -169,7 +206,11 @@ mod tests {
             curves: vec![[0.; 3]; 600],
             rms: vec![0.; 600],
         };
-        Analysis { times, signals }
+        Analysis {
+            times,
+            signals,
+            pixels: vec![],
+        }
     }
     #[test]
     fn protected_edges_and_absolute_audio() {

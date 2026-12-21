@@ -60,7 +60,7 @@ pub(super) fn is_project(path: &Path) -> bool {
 impl Project {
     fn validate(&self) -> Result<()> {
         ensure!(
-            matches!(self.version, 1 | 2),
+            matches!(self.version, 1..=3),
             "Неподдерживаемая версия проекта: {}",
             self.version
         );
@@ -94,6 +94,12 @@ impl Project {
                     && (1..=5).contains(&b.copies),
                 "Некорректные блоки проекта"
             );
+            if let max_headroom_effect::Effect::Insert(ins) = b.effect {
+                ensure!(
+                    b.copies == 1 && ins.valid(b.start, b.end, self.frames),
+                    "Некорректный источник вставки"
+                );
+            }
             last = b.end;
         }
         Ok(())
@@ -139,6 +145,9 @@ impl Restore {
                 && self.project.cursor <= clip.duration + 0.001,
             "Временная шкала видео отличается от проекта"
         );
+        if let Some(blocks) = &self.project.blocks {
+            max_headroom_effect::manual::validate(&clip.times, blocks)?;
+        }
         Ok(clip)
     }
     pub fn install(self, app: &mut Studio, mut clip: Clip) {
@@ -195,7 +204,7 @@ impl Studio {
                 .map(|_| clip.events.iter().map(Block::from).collect())
         });
         let p = Project {
-            version: 2,
+            version: 3,
             source,
             sha256: src.sha256.clone(),
             frames: src.times.len() - 1,
@@ -336,7 +345,7 @@ mod tests {
     fn invalid_project_data() {
         let mut p = sample();
         p.validate().unwrap();
-        p.version = 3;
+        p.version = 4;
         assert!(p.validate().is_err());
         p = sample();
         p.blocks.as_mut().unwrap().push(Block {

@@ -1,4 +1,5 @@
 mod effect;
+pub mod insert;
 pub use effect::Effect;
 mod job;
 pub mod manual;
@@ -81,7 +82,7 @@ pub fn timeline(job: &Job, input: &str) -> Result<(Vec<f64>, f64)> {
     Ok((t, delta))
 }
 
-fn audio(delta: f64, duration: f64) -> String {
+pub fn audio(delta: f64, duration: f64) -> String {
     let shift = if delta >= 0. {
         format!("adelay={}S:all=1", (delta * 48000.).round())
     } else {
@@ -101,11 +102,40 @@ enum Playback {
     Forward,
     Backward,
     Hold,
+    Muted,
+    MutedBack,
+    HoldWithSound,
 }
 fn spans(events: &[Event], frames: usize) -> Vec<(usize, usize, Playback)> {
     let mut parts = vec![];
     let mut prev = 0;
     for e in events {
+        if let Effect::Insert(ins) = e.effect {
+            use insert::Kind;
+            if prev < e.start {
+                parts.push((prev, e.start, Playback::Forward))
+            }
+            let playback = match (ins.kind, ins.sound) {
+                (Kind::Freeze | Kind::MicroFreeze, true) => Playback::HoldWithSound,
+                (Kind::Freeze | Kind::MicroFreeze, false) => Playback::Hold,
+                (Kind::Reverse, true) => Playback::Backward,
+                (Kind::Reverse, false) => Playback::MutedBack,
+                (_, false) => Playback::Muted,
+                _ => Playback::Forward,
+            };
+            let n = e.end - e.start;
+            let unit = if ins.kind == Kind::MicroFreeze {
+                3
+            } else {
+                ins.kind.unit(n)
+            };
+            for i in (0..n).step_by(unit) {
+                let d = ins.donor + if ins.kind == Kind::MicroFreeze { i } else { 0 };
+                parts.push((d, d + unit.min(n - i), playback));
+            }
+            prev = if ins.extend { e.start } else { e.end };
+            continue;
+        }
         parts.push((prev, e.end, Playback::Forward));
         for _ in 0..e.copies {
             if e.effect == Effect::Reverse {
@@ -149,13 +179,19 @@ fn render(
         let (video, audio) = match playback {
             Playback::Forward => (String::new(), ""),
             Playback::Backward => (",reverse".into(), ",areverse"),
-            Playback::Hold => (
+            Playback::Muted => (String::new(), ",volume=0"),
+            Playback::MutedBack => (",reverse".into(), ",volume=0"),
+            Playback::Hold | Playback::HoldWithSound => (
                 format!(
                     ",trim=start_frame={},loop=loop={}:size=1:start=0",
                     r - l - 1,
                     r - l - 1
                 ),
-                ",volume=0",
+                if playback == Playback::Hold {
+                    ",volume=0"
+                } else {
+                    ""
+                },
             ),
         };
         graph += &format!(
@@ -262,7 +298,14 @@ pub fn generate(
         if !compare && mode != settings.mode {
             continue;
         }
-        let events = plan::plan(&signals, &t, Settings { mode, ..settings });
+        let events = if matches!(settings.effect, Some(Effect::Insert(_))) {
+            let frames = t.len() - 1;
+            let pixels = insert::thumbnails(job, input, frames)?;
+            let blocks = insert::Search::new(&t, &signals, &pixels).generate(0..frames, settings);
+            manual::assemble(&t, &blocks)?
+        } else {
+            plan::plan(&signals, &t, Settings { mode, ..settings })
+        };
         println!("{mode}: {} events", events.len());
         variants.insert(mode, events);
     }

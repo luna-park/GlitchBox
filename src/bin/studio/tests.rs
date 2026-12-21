@@ -645,7 +645,7 @@ fn mixed_edit_project() {
     app.save_project(&file, false).unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&std::fs::read(&file).unwrap()).unwrap()["version"],
-        2
+        3
     );
     let mut restored = Studio::default();
     restored.open(file);
@@ -672,4 +672,78 @@ fn mixed_edit_project() {
     c.pos = freeze.first_insert_s + 0.01;
     assert!((c.source_position() - freeze.source_s[1]).abs() < 0.00001);
     c.save(&folder.path().join("mix.mp4")).unwrap();
+}
+#[test]
+#[ignore = "Requires STUDIO_INPUT pointing at a recording with pauses"]
+fn random_insert_roundtrip() {
+    use max_headroom_effect::Effect;
+    let ctx = egui::Context::default();
+    let mut app = Studio::default();
+    app.open(std::env::var_os("STUDIO_INPUT").unwrap().into());
+    wait(&mut app);
+    let original = app.clip.as_ref().unwrap().times.len();
+    click(&ctx, &mut app, 975., 110.);
+    press_label(&ctx, &mut app, "Random Insert");
+    assert!(matches!(app.settings.effect, Some(Effect::Insert(_))));
+    click(&ctx, &mut app, 890., 176.);
+    assert_eq!(
+        app.settings.insert.allowed,
+        [true, false, false, false, false, false, false]
+    );
+    app.settings.insert.probability = 100;
+    click(&ctx, &mut app, 980., 666.);
+    wait(&mut app);
+    let result = app.clip.as_ref().unwrap();
+    assert!(result.events.len() >= 2, "{}", app.status);
+    assert_eq!(result.times.len(), original);
+    click(&ctx, &mut app, 770., 40.);
+    let blocks = |a: &Studio| a.editor.as_ref().unwrap().blocks();
+    let before = blocks(&app);
+    let src = app.clip.as_ref().unwrap();
+    let b = before[0];
+    let x = 20. + 802. * ((src.times[b.start] + src.times[b.end]) * 0.5 / src.duration) as f32;
+    click(&ctx, &mut app, x, 583.);
+    press_label(&ctx, &mut app, "Другой фрагмент");
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while app.editor.as_ref().unwrap().selection.busy() {
+        assert!(std::time::Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(30));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect(0., 0., 1160., 740.)),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+    }
+    let after = blocks(&app);
+    assert_eq!(before[1..], after[1..]);
+    let (Effect::Insert(a), Effect::Insert(b)) = (before[0].effect, after[0].effect) else {
+        panic!()
+    };
+    assert_ne!(a.donor, b.donor);
+    click(&ctx, &mut app, 910., 225.);
+    assert_eq!(blocks(&app), before);
+    click(&ctx, &mut app, 1050., 225.);
+    assert_eq!(blocks(&app), after);
+    click(&ctx, &mut app, 1050., 410.);
+    let saved = blocks(&app);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("insert.mhr");
+    app.save_project(&path, false).unwrap();
+    let mut restored = Studio::default();
+    restored.open(path);
+    wait(&mut restored);
+    assert_eq!(blocks(&restored), saved);
+    click(&ctx, &mut restored, 980., 676.);
+    wait(&mut restored);
+    let c = restored.clip.as_ref().unwrap();
+    assert_eq!(
+        c.times.len(),
+        original + before[0].end - before[0].start,
+        "{}",
+        restored.status
+    );
+    c.save(&dir.path().join("result.mp4")).unwrap();
 }

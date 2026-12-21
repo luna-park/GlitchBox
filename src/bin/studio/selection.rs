@@ -34,6 +34,18 @@ pub(super) enum Request {
     Continue,
 }
 impl Selection {
+    pub fn analyze(&mut self, c: &Clip) {
+        if self.cache.is_some() || self.busy() {
+            return;
+        }
+        let job = Arc::new(Job::default());
+        let token = job.clone();
+        let input = c.file.clone();
+        self.pending = Some(Pending {
+            job,
+            handle: thread::spawn(move || Analysis::load(&token, &input)),
+        });
+    }
     pub fn analysis(&self) -> Option<&Analysis> {
         self.cache.as_ref()
     }
@@ -176,16 +188,23 @@ impl Selection {
                 clock(c.times[range.end])
             ),
         );
-        for (i, key) in ('A'..='E').enumerate() {
-            if button(
-                ui,
-                rect(x + i as f32 * 54., 284., 46., 32.),
-                &key.to_string(),
-                key == self.settings.mode,
-                true,
-            ) {
-                self.settings.mode = key;
-                self.message.clear()
+        if matches!(
+            self.settings.effect,
+            Some(max_headroom_effect::Effect::Insert(_))
+        ) {
+            text(ui, x, 300., 14., WHITE, "Поиск пауз внутри выделения");
+        } else {
+            for (i, key) in ('A'..='E').enumerate() {
+                if button(
+                    ui,
+                    rect(x + i as f32 * 54., 284., 46., 32.),
+                    &key.to_string(),
+                    key == self.settings.mode,
+                    true,
+                ) {
+                    self.settings.mode = key;
+                    self.message.clear()
+                }
             }
         }
         text(ui, x, 343., 14., MUTED, "Seed");
@@ -208,13 +227,7 @@ impl Selection {
             if self.cache.is_some() {
                 return true;
             }
-            let job = Arc::new(Job::default());
-            let token = job.clone();
-            let input = c.file.clone();
-            self.pending = Some(Pending {
-                job,
-                handle: thread::spawn(move || Analysis::load(&token, &input)),
-            });
+            self.analyze(c);
             ui.ctx().request_repaint();
         }
         let hint = if self.message.is_empty() {

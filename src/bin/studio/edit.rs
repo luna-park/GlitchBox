@@ -19,8 +19,13 @@ struct Drag {
     part: Part,
     anchor: usize,
 }
+enum Pick {
+    Next(usize),
+    Other(usize),
+}
 #[derive(Default)]
 pub(super) struct Editor {
+    pick: Option<Pick>,
     pub selection: super::selection::Selection,
     state: State,
     undo: Vec<State>,
@@ -72,6 +77,62 @@ impl Editor {
         }
         self.undo.push(old);
         self.redo.clear();
+    }
+    fn pick_fragment(&mut self, c: &mut Clip) {
+        let Some(pick) = self.pick.take() else { return };
+        let Some(analysis) = self.selection.analysis() else {
+            return;
+        };
+        let settings = self.selection.settings;
+        let before = self.state.clone();
+        let index = match pick {
+            Pick::Other(i) => {
+                let Some(next) = analysis.reroll(self.state.blocks[i], settings.seed) else {
+                    self.selection.message = "Нет другого фрагмента".into();
+                    return;
+                };
+                self.state.blocks[i] = next;
+                i
+            }
+            Pick::Next(from) => {
+                let mut cursor = from;
+                let mut next = None;
+                for b in &self.state.blocks {
+                    if b.end <= cursor {
+                        continue;
+                    }
+                    if cursor < b.start
+                        && let Some(p) = analysis.pick(cursor..b.start, settings)
+                    {
+                        next = Some(p);
+                        break;
+                    }
+                    cursor = b.end;
+                }
+                let Some(block) =
+                    next.or_else(|| analysis.pick(cursor..c.times.len() - 1, settings))
+                else {
+                    self.selection.message = "Нет паузы после курсора".into();
+                    return;
+                };
+                let i = self.state.blocks.partition_point(|b| b.end <= block.start);
+                self.state.blocks.insert(i, block);
+                i
+            }
+        };
+        self.state.selected = Some(index);
+        self.remember(before);
+        self.selection.message.clear();
+        let _ = c.seek(c.times[self.state.blocks[index].start]);
+    }
+    fn request_pick(&mut self, pick: Pick, c: &mut Clip, ui: &Ui) {
+        c.pause();
+        self.pick = Some(pick);
+        self.selection.analyze(c);
+        if !self.selection.busy() {
+            self.pick_fragment(c)
+        }
+        ui.ctx().request_repaint();
     }
     fn regenerate(&mut self) {
         let Some(range) = self.selection.range.clone() else {
@@ -173,12 +234,17 @@ impl Editor {
         let seconds = |p: f32| ((p - r.left()) / r.width()).clamp(0., 1.) as f64 * duration;
         let area = ui.interact(r, ui.id().with("edit track"), Sense::click_and_drag());
         let mut seek = None;
+        if self.selection.busy() {
+            return Ok(());
+        }
         if self.selection.gesture(ui, &area, r, c) {
             self.state.selected = None;
         } else {
             let hit = |pos: f32| {
                 let i = self.state.selected;
-                if let Some(i) = i {
+                if let Some(i) = i
+                    && !matches!(self.state.blocks[i].effect, Effect::Insert(_))
+                {
                     let b = self.state.blocks[i];
                     let (l, h) = (x(times[b.start]), x(times[b.end]));
                     if (l - 8. ..l).contains(&pos) && l > 8. + r.left() {
@@ -195,6 +261,11 @@ impl Editor {
             };
             if let Some(p) = area.hover_pos() {
                 let cursor = match hit(p.x) {
+                    Some((i, Part::Body))
+                        if matches!(self.state.blocks[i].effect, Effect::Insert(_)) =>
+                    {
+                        CursorIcon::PointingHand
+                    }
                     Some((_, Part::Body)) => CursorIcon::Grab,
                     Some(_) => CursorIcon::ResizeHorizontal,
                     None => CursorIcon::PointingHand,
@@ -211,7 +282,9 @@ impl Editor {
                 self.state.selected = target.map(|(i, _)| i);
                 if let Some((i, part)) = target {
                     seek = Some(times[self.state.blocks[i].start]);
-                    if area.drag_started() {
+                    if area.drag_started()
+                        && !matches!(self.state.blocks[i].effect, Effect::Insert(_))
+                    {
                         self.drag = Some(Drag {
                             before: self.state.clone(),
                             part,
@@ -263,7 +336,7 @@ impl Editor {
                     effects::color(b.effect).gamma_multiply(0.75)
                 },
             );
-            if active {
+            if active && !matches!(b.effect, Effect::Insert(_)) {
                 for edge in [left - 8., right] {
                     let grip = rect(edge, r.top() + 10., 8., r.height() - 20.).intersect(r);
                     if grip.is_positive() {
@@ -293,10 +366,19 @@ impl Editor {
         use super::selection::Request;
         match self.selection.poll(ui, x) {
             Request::Wait => return Action::Wait,
-            Request::Ready => self.regenerate(),
-            Request::Continue => {}
+            Request::Ready => {
+                if self.pick.is_some() {
+                    self.pick_fragment(c)
+                } else {
+                    self.regenerate()
+                }
+            }
+            Request::Continue => {
+                self.pick = None;
+            }
         }
         let count = self.state.blocks.len();
+        let insert = matches!(self.selection.settings.effect, Some(Effect::Insert(_)));
         if let Some(i) = self
             .state
             .selected
@@ -345,12 +427,20 @@ impl Editor {
         if button(
             ui,
             rect(x, 160., 262., 36.),
-            "+ Добавить у курсора",
+            if insert {
+                "+ В ближайшую паузу"
+            } else {
+                "+ Добавить у курсора"
+            },
             false,
             true,
         ) {
             c.pause();
             self.selection.clear();
+            if insert {
+                self.request_pick(Pick::Next(frame(&c.times, c.pos)), c, ui);
+                return Action::Wait;
+            }
             self.add(&c.times, c.pos)
         }
         let keys = ui.is_enabled() && self.drag.is_none() && !ui.ctx().egui_wants_keyboard_input();
@@ -396,60 +486,115 @@ impl Editor {
                     ((c.times[b.end] - c.times[b.start]) * 1000.).round()
                 ),
             );
-            for (row, (label, part)) in [
-                ("Сдвиг", Part::Body),
-                ("Начало", Part::Start),
-                ("Конец", Part::End),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let y = 286. + row as f32 * 39.;
-                text(ui, x, y + 15., 14., WHITE, label);
-                for (n, d) in [-1, 1].into_iter().enumerate() {
-                    if button(
-                        ui,
-                        rect(x + 106. + 80. * n as f32, y, 75., 30.),
-                        if d < 0 { "-1 кадр" } else { "+1 кадр" },
-                        false,
-                        true,
-                    ) {
-                        self.change(part, d, c.times.len() - 1);
-                        let block = self.state.blocks[i];
-                        c.pause();
-                        let _ = c.seek(
-                            c.times[if matches!(part, Part::End) {
-                                block.end - 1
-                            } else {
-                                block.start
-                            }],
-                        );
-                    }
+            if let Effect::Insert(mut ins) = b.effect {
+                text(
+                    ui,
+                    x,
+                    294.,
+                    15.,
+                    WHITE,
+                    format!("{}  /  из {}", ins.kind.name(), clock(c.times[ins.donor])),
+                );
+                if button(ui, rect(x, 312., 262., 32.), "Другой фрагмент", true, true)
+                {
+                    self.request_pick(Pick::Other(i), c, ui);
+                    return Action::Wait;
                 }
-            }
-            text(
-                ui,
-                x,
-                420.,
-                14.,
-                WHITE,
-                if b.effect == Effect::Reverse {
-                    "Циклы"
-                } else {
-                    "Копии"
-                },
-            );
-            for n in 1..=5 {
+                if button(ui, rect(x, 353., 125., 32.), "К источнику", false, true) {
+                    c.pause();
+                    let _ = c.seek(c.times[ins.donor]);
+                }
+                if button(ui, rect(x + 132., 353., 130., 32.), "К паузе", false, true) {
+                    c.pause();
+                    let _ = c.seek(c.times[b.start]);
+                }
                 if button(
                     ui,
-                    rect(x + 67. + (n - 1) as f32 * 40., 404., 35., 31.),
-                    &n.to_string(),
-                    b.copies == n,
-                    true,
+                    rect(x, 394., 125., 32.),
+                    if ins.sound {
+                        "Со звуком"
+                    } else {
+                        "Без звука"
+                    },
+                    ins.sound,
+                    ins.kind != max_headroom_effect::insert::Kind::Silent,
                 ) {
+                    ins.sound = !ins.sound;
+                }
+                if button(
+                    ui,
+                    rect(x + 132., 394., 130., 32.),
+                    if ins.extend {
+                        "Удлинить"
+                    } else {
+                        "Внутри паузы"
+                    },
+                    ins.extend,
+                    ins.fits,
+                ) {
+                    ins.extend = !ins.extend;
+                }
+                if b.effect != Effect::Insert(ins) {
                     let old = self.state.clone();
-                    self.state.blocks[i].copies = n;
+                    self.state.blocks[i].effect = Effect::Insert(ins);
                     self.remember(old);
+                }
+            } else {
+                for (row, (label, part)) in [
+                    ("Сдвиг", Part::Body),
+                    ("Начало", Part::Start),
+                    ("Конец", Part::End),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let y = 286. + row as f32 * 39.;
+                    text(ui, x, y + 15., 14., WHITE, label);
+                    for (n, d) in [-1, 1].into_iter().enumerate() {
+                        if button(
+                            ui,
+                            rect(x + 106. + 80. * n as f32, y, 75., 30.),
+                            if d < 0 { "-1 кадр" } else { "+1 кадр" },
+                            false,
+                            true,
+                        ) {
+                            self.change(part, d, c.times.len() - 1);
+                            let block = self.state.blocks[i];
+                            c.pause();
+                            let _ = c.seek(
+                                c.times[if matches!(part, Part::End) {
+                                    block.end - 1
+                                } else {
+                                    block.start
+                                }],
+                            );
+                        }
+                    }
+                }
+                text(
+                    ui,
+                    x,
+                    420.,
+                    14.,
+                    WHITE,
+                    if b.effect == Effect::Reverse {
+                        "Циклы"
+                    } else {
+                        "Копии"
+                    },
+                );
+                for n in 1..=5 {
+                    if button(
+                        ui,
+                        rect(x + 67. + (n - 1) as f32 * 40., 404., 35., 31.),
+                        &n.to_string(),
+                        b.copies == n,
+                        true,
+                    ) {
+                        let old = self.state.clone();
+                        self.state.blocks[i].copies = n;
+                        self.remember(old);
+                    }
                 }
             }
             if button(ui, rect(x, 449., 262., 32.), "Удалить блок", false, true)
@@ -458,17 +603,34 @@ impl Editor {
                 self.delete()
             }
         } else {
-            for (j, s) in [
-                "Щёлкните по цветному блоку,",
-                "чтобы выбрать его. Тяните за центр",
-                "для сдвига, за белые края для",
-                "изменения длины.",
-            ]
-            .iter()
-            .enumerate()
-            {
-                text(ui, x, 283. + j as f32 * 23., 14., MUTED, s)
+            if insert {
+                text(
+                    ui,
+                    x,
+                    259.,
+                    13.,
+                    MUTED,
+                    "Выберите один или несколько режимов",
+                );
+                effects::modes(ui, x, 276., &mut self.selection.settings.insert);
+                text(ui, x, 398., 14., WHITE, "Для замены выберите блок.");
+                text(ui, x, 422., 13., MUTED, "Красный блок отмечает паузу.");
+            } else {
+                for (j, s) in [
+                    "Щёлкните по цветному блоку,",
+                    "чтобы выбрать его. Тяните за центр",
+                    "для сдвига, за белые края для",
+                    "изменения длины.",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    text(ui, x, 283. + j as f32 * 23., 14., MUTED, s)
+                }
             }
+        }
+        if !self.selection.message.is_empty() && self.selection.range.is_none() {
+            text(ui, x, 491., 13., LIME, &self.selection.message);
         }
         if button(
             ui,

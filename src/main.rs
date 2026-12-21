@@ -6,10 +6,51 @@ fn main() -> Result<()> {
     if a.len() == 3 && a[1] == "review" {
         return review::create(Path::new(&a[2]));
     }
+    if a.get(1).is_some_and(|s| s == "insert") {
+        use max_headroom_effect::{
+            Effect,
+            insert::{Kind, Options},
+        };
+        ensure!(
+            a.len() == 11,
+            "insert INPUT NEW_DIRECTORY SEED DURATION_MS PROBABILITY GAP_MS MODES keep|extend sound|mute"
+        );
+        let mut o = Options {
+            duration_ms: a[5].parse()?,
+            probability: a[6].parse()?,
+            gap_ms: a[7].parse()?,
+            ..Default::default()
+        };
+        if a[8] != "mix" {
+            o.allowed.fill(false);
+            for mode in a[8].split(',') {
+                let i = Kind::ALL
+                    .iter()
+                    .position(|k| k.name().eq_ignore_ascii_case(mode))
+                    .ok_or_else(|| anyhow::anyhow!("Unknown insert mode: {mode}"))?;
+                o.allowed[i] = true;
+            }
+        }
+        ensure!(
+            matches!(a[9].as_str(), "keep" | "extend")
+                && matches!(a[10].as_str(), "sound" | "mute"),
+            "Expected keep|extend and sound|mute"
+        );
+        o.extend = a[9] == "extend";
+        o.sound = a[10] == "sound";
+        let settings = Settings {
+            effect: Some(Effect::Insert(Default::default())),
+            insert: o,
+            seed: a[4].parse()?,
+            ..Default::default()
+        };
+        generate(&Job::default(), &a[2], Path::new(&a[3]), settings, false)?;
+        return Ok(());
+    }
     let compare = (4..=5).contains(&a.len()) && a[1] == "compare";
     ensure!(
         compare || ((9..=11).contains(&a.len()) && a[1] == "generate"),
-        "Usage: compare INPUT NEW_DIRECTORY [SEED] | generate INPUT NEW_DIRECTORY SEED MODE INTERVAL_S COPIES LENGTH_MS [stutter|micro|freeze|reverse|mix] [MICRO_FRAMES] | review DIRECTORY"
+        "Usage: compare INPUT NEW_DIRECTORY [SEED] | generate INPUT NEW_DIRECTORY SEED MODE INTERVAL_S COPIES LENGTH_MS [stutter|micro|freeze|reverse|mix] [MICRO_FRAMES] | insert INPUT NEW_DIRECTORY SEED DURATION_MS PROBABILITY GAP_MS MODES keep|extend sound|mute | review DIRECTORY"
     );
     let mut settings = Settings {
         seed: a.get(4).map_or(Ok(42), |v| v.parse())?,

@@ -220,6 +220,17 @@ impl Studio {
                     Some(_) if manual => {
                         format!("Ручной монтаж   /   Эффектов: {}", c.events.len())
                     }
+                    Some(s) if matches!(s.effect, Some(max_headroom_effect::Effect::Insert(_))) => {
+                        if c.events.is_empty() {
+                            "Нет подходящих пауз или фрагментов. Проверьте расстояние и вероятность.".into()
+                        } else {
+                            format!(
+                                "Random Insert   /   Вставок: {}   /   Seed {}",
+                                c.events.len(),
+                                s.seed
+                            )
+                        }
+                    }
                     Some(_) if c.events.is_empty() => {
                         "Подходящие фрагменты не найдены. Попробуйте другой алгоритм.".into()
                     }
@@ -240,101 +251,105 @@ impl Studio {
     fn controls(&mut self, ui: &mut Ui, x: f32, h: f32) {
         let s = &mut self.settings;
         effects::settings(ui, x, s);
-        text(ui, x, 153., 14., MUTED, "Алгоритм");
-        for (i, key) in ('A'..='E').enumerate() {
-            if button(
-                ui,
-                rect(x + i as f32 * 54., 171., 46., 34.),
-                &key.to_string(),
-                key == s.mode,
-                true,
-            ) {
-                s.mode = key
-            }
-        }
-        text(
-            ui,
-            x,
-            224.,
-            14.,
-            WHITE,
-            match s.mode {
-                'A' => "Паузы в речи",
-                'B' => "Смена визем",
-                'C' => "Виземы и движение губ",
-                'D' => "Речь, артикуляция и громкость",
-                _ => "Случайные позиции",
-            },
-        );
-        text(ui, x, 264., 14., MUTED, "Интервал поиска");
-        ui.place(
-            rect(x, 281., 258., 28.),
-            egui::Slider::new(&mut s.interval, 2..=12).suffix(" с"),
-        );
-        text(
-            ui,
-            x,
-            331.,
-            14.,
-            MUTED,
-            match s.effect {
-                Some(max_headroom_effect::Effect::Reverse) => "Циклы назад и вперёд",
-                Some(max_headroom_effect::Effect::Freeze) => "Длительность / число отрезков",
-                _ => "Интенсивность / повторы",
-            },
-        );
-        for n in 0..=5 {
-            let name = if n == 0 {
-                "Авто".into()
-            } else {
-                n.to_string()
-            };
-            if button(
-                ui,
-                rect(
-                    x + if n == 0 {
-                        0.
-                    } else {
-                        65. + (n - 1) as f32 * 40.
-                    },
-                    349.,
-                    if n == 0 { 60. } else { 35. },
-                    32.,
-                ),
-                &name,
-                n == s.copies,
-                true,
-            ) {
-                s.copies = n;
-            }
-        }
-        if s.effect == Some(max_headroom_effect::Effect::Micro) {
-            text(ui, x, 409., 14., MUTED, "Длина зависит от частоты кадров");
-            for n in 1..=2 {
+        if matches!(s.effect, Some(max_headroom_effect::Effect::Insert(_))) {
+            effects::insert_panel(ui, x, s)
+        } else {
+            text(ui, x, 153., 14., MUTED, "Алгоритм");
+            for (i, key) in ('A'..='E').enumerate() {
                 if button(
                     ui,
-                    rect(x + 135. * (n - 1) as f32, 427., 127., 32.),
-                    if n == 1 { "1 кадр" } else { "2 кадра" },
-                    s.micro_frames == n,
+                    rect(x + i as f32 * 54., 171., 46., 34.),
+                    &key.to_string(),
+                    key == s.mode,
                     true,
                 ) {
-                    s.micro_frames = n
+                    s.mode = key
                 }
             }
-        } else {
-            text(ui, x, 409., 14., MUTED, "Длина фрагмента");
-            if button(ui, rect(x, 427., 60., 32.), "Авто", s.millis == 0, true) {
-                s.millis = if s.millis == 0 { 160 } else { 0 }
+            text(
+                ui,
+                x,
+                224.,
+                14.,
+                WHITE,
+                match s.mode {
+                    'A' => "Паузы в речи",
+                    'B' => "Смена визем",
+                    'C' => "Виземы и движение губ",
+                    'D' => "Речь, артикуляция и громкость",
+                    _ => "Случайные позиции",
+                },
+            );
+            text(ui, x, 264., 14., MUTED, "Интервал поиска");
+            ui.place(
+                rect(x, 281., 258., 28.),
+                egui::Slider::new(&mut s.interval, 2..=12).suffix(" с"),
+            );
+            text(
+                ui,
+                x,
+                331.,
+                14.,
+                MUTED,
+                match s.effect {
+                    Some(max_headroom_effect::Effect::Reverse) => "Циклы назад и вперёд",
+                    Some(max_headroom_effect::Effect::Freeze) => "Длительность / число отрезков",
+                    _ => "Интенсивность / повторы",
+                },
+            );
+            for n in 0..=5 {
+                let name = if n == 0 {
+                    "Авто".into()
+                } else {
+                    n.to_string()
+                };
+                if button(
+                    ui,
+                    rect(
+                        x + if n == 0 {
+                            0.
+                        } else {
+                            65. + (n - 1) as f32 * 40.
+                        },
+                        349.,
+                        if n == 0 { 60. } else { 35. },
+                        32.,
+                    ),
+                    &name,
+                    n == s.copies,
+                    true,
+                ) {
+                    s.copies = n;
+                }
             }
-            let mut ms = if s.millis == 0 { 160 } else { s.millis };
-            if ui
-                .place(
-                    rect(x + 68., 428., 196., 30.),
-                    egui::Slider::new(&mut ms, 80..=250).suffix(" мс"),
-                )
-                .changed()
-            {
-                s.millis = ms
+            if s.effect == Some(max_headroom_effect::Effect::Micro) {
+                text(ui, x, 409., 14., MUTED, "Длина зависит от частоты кадров");
+                for n in 1..=2 {
+                    if button(
+                        ui,
+                        rect(x + 135. * (n - 1) as f32, 427., 127., 32.),
+                        if n == 1 { "1 кадр" } else { "2 кадра" },
+                        s.micro_frames == n,
+                        true,
+                    ) {
+                        s.micro_frames = n
+                    }
+                }
+            } else {
+                text(ui, x, 409., 14., MUTED, "Длина фрагмента");
+                if button(ui, rect(x, 427., 60., 32.), "Авто", s.millis == 0, true) {
+                    s.millis = if s.millis == 0 { 160 } else { 0 }
+                }
+                let mut ms = if s.millis == 0 { 160 } else { s.millis };
+                if ui
+                    .place(
+                        rect(x + 68., 428., 196., 30.),
+                        egui::Slider::new(&mut ms, 80..=250).suffix(" мс"),
+                    )
+                    .changed()
+                {
+                    s.millis = ms
+                }
             }
         }
         text(ui, x, 488., 15., MUTED, "Seed");
@@ -410,7 +425,7 @@ impl Studio {
         if self.editor.is_none() {
             let sx = |t: f64| track.left() + w * (t / c.duration) as f32;
             for e in &c.events {
-                let length = e.added_seconds();
+                let length = e.display_seconds();
                 ui.painter().rect_filled(
                     rect(
                         sx(e.first_insert_s),

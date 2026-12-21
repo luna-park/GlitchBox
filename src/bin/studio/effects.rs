@@ -5,6 +5,7 @@ use max_headroom_effect::{Effect, Settings};
 pub fn color(effect: Effect) -> C {
     match effect {
         Effect::Stutter => LIME,
+        Effect::Insert(_) => C::from_rgb(255, 123, 136),
         Effect::Micro => C::from_rgb(255, 191, 91),
         Effect::Freeze => C::from_rgb(94, 210, 255),
         Effect::Reverse => C::from_rgb(227, 151, 255),
@@ -56,9 +57,14 @@ pub fn choose(
                 frames,
                 "Видео и звук назад, затем вперёд",
             ),
-            (None, frames, "Все четыре эффекта в порядке, заданном Seed"),
+            (None, frames, "Чередование четырёх локальных эффектов"),
+            (
+                Some(Effect::Insert(Default::default())),
+                frames,
+                "Другой фрагмент видео внутри паузы",
+            ),
         ] {
-            if !mix && kind.is_none() {
+            if !mix && (kind.is_none() || matches!(kind, Some(Effect::Insert(_)))) {
                 continue;
             }
             let name = label(kind, len);
@@ -83,4 +89,98 @@ pub fn settings(ui: &mut Ui, x: f32, s: &mut Settings) {
         s.effect = effect;
         s.micro_frames = frames;
     }
+}
+use super::{MUTED, button, text};
+use max_headroom_effect::insert::{Kind, Options};
+pub fn modes(ui: &mut Ui, x: f32, y: f32, o: &mut Options) {
+    for (i, kind) in Kind::ALL.into_iter().enumerate() {
+        let caption = match kind {
+            Kind::MicroFreeze => "µ Freeze",
+            _ => kind.name(),
+        };
+        let line = i / 3;
+        let col = i % 3;
+        if button(
+            ui,
+            rect(x + col as f32 * 89., y + line as f32 * 33., 84., 29.),
+            caption,
+            o.allowed[i],
+            true,
+        ) {
+            let only = o.allowed.iter().filter(|&&b| b).count() == 1;
+            if o.allowed.iter().all(|&b| b) {
+                o.allowed.fill(false);
+                o.allowed[i] = true;
+            } else if !only || !o.allowed[i] {
+                o.allowed[i] = !o.allowed[i];
+            }
+        }
+    }
+    if button(
+        ui,
+        rect(x + 89., y + 66., 173., 29.),
+        "Mix / все",
+        o.allowed.iter().all(|&b| b),
+        true,
+    ) {
+        o.allowed.fill(true)
+    }
+}
+pub fn insert_panel(ui: &mut Ui, x: f32, s: &mut Settings) {
+    let o = &mut s.insert;
+    text(ui, x, 148., 14., MUTED, "Режимы вставки в паузу");
+    modes(ui, x, 162., o);
+    for (i, (caption, n, range, suffix)) in [
+        ("Длина", &mut o.duration_ms, 80..=600, " мс"),
+        ("Вероятность", &mut o.probability, 0..=100, "%"),
+        ("Расстояние", &mut o.gap_ms, 0..=60000, " мс"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 271. + i as f32 * 38.;
+        text(ui, x, y + 14., 14., WHITE, caption);
+        ui.place(
+            rect(x + 96., y, 166., 29.),
+            egui::Slider::new(n, range).suffix(suffix),
+        );
+    }
+    if button(
+        ui,
+        rect(x, 388., 126., 32.),
+        if o.sound {
+            "Со звуком"
+        } else {
+            "Без звука"
+        },
+        o.sound,
+        true,
+    ) {
+        o.sound = !o.sound;
+    }
+    if button(
+        ui,
+        rect(x + 132., 388., 130., 32.),
+        if o.extend {
+            "Удлинить"
+        } else {
+            "Внутри паузы"
+        },
+        o.extend,
+        true,
+    ) {
+        o.extend = !o.extend;
+    }
+    text(
+        ui,
+        x,
+        443.,
+        13.,
+        MUTED,
+        if o.extend {
+            "Пауза станет длиннее"
+        } else {
+            "Длина видео не изменится"
+        },
+    );
 }

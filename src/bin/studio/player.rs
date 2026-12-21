@@ -80,23 +80,16 @@ impl Clip {
         } else {
             (source.to_owned(), None, vec![])
         };
-        let times = max_headroom_effect::timeline(job, file.to_str().context("Путь к файлу")?)?.0;
+        let (times, delta) =
+            max_headroom_effect::timeline(job, file.to_str().context("Путь к файлу")?)?;
+        let sound = max_headroom_effect::audio(delta, *times.last().unwrap());
         let raw = job
             .run(
                 Command::new("ffmpeg")
                     .args(["-v", "error", "-i"])
                     .arg(&file)
                     .args([
-                        "-map",
-                        "0:a:0",
-                        "-af",
-                        "aresample=async=1:first_pts=0",
-                        "-ac",
-                        "2",
-                        "-ar",
-                        "48000",
-                        "-f",
-                        "f32le",
+                        "-map", "0:a:0", "-af", &sound, "-ac", "2", "-ar", "48000", "-f", "f32le",
                         "-",
                     ]),
             )

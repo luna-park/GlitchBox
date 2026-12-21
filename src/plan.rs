@@ -60,7 +60,7 @@ impl Signals {
     }
 }
 
-fn random(seed: &mut u64) -> u64 {
+pub(crate) fn random(seed: &mut u64) -> u64 {
     *seed = seed
         .wrapping_mul(6364136223846793005)
         .wrapping_add(1442695040888963407);
@@ -69,6 +69,8 @@ fn random(seed: &mut u64) -> u64 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub struct Settings {
+    #[serde(default)]
+    pub insert: crate::insert::Options,
     /// None selects a seeded mixture. Legacy documents always use Stutter.
     #[serde(default = "default_effect")]
     pub effect: Option<Effect>,
@@ -90,6 +92,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             effect: default_effect(),
+            insert: Default::default(),
             micro_frames: default_frames(),
             mode: 'D',
             interval: 4,
@@ -101,6 +104,7 @@ impl Default for Settings {
 }
 impl Settings {
     pub fn validate(&self) -> anyhow::Result<()> {
+        self.insert.validate()?;
         anyhow::ensure!(
             ('A'..='E').contains(&self.mode)
                 && (2..=12).contains(&self.interval)

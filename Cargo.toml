@@ -1,6 +1,6 @@
 [package]
 name = "max-headroom-effect"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 authors = ["luna-park discoteque"]
 repository = "https://github.com/luna-park/MaxHeadRoomEffect"
