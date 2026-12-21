@@ -172,11 +172,20 @@ impl Restore {
             .blocks
             .map(|blocks| Editor::restore(blocks, p.region_settings, p.selection));
         app.status = if app.editor.is_some() {
-            "Проект открыт. Для просмотра с эффектами нажмите «Применить»."
+            let pauses = self
+                .doc
+                .blocks
+                .iter()
+                .filter(|b| matches!(b.effect, max_headroom_effect::Effect::Insert(_)))
+                .count();
+            format!(
+                "В проекте: на речи {} / в паузах {}. Для просмотра нажмите «Применить».",
+                self.doc.blocks.len() - pauses,
+                pauses
+            )
         } else {
-            "Проект открыт."
-        }
-        .into();
+            "Проект открыт.".into()
+        };
         app.clip = Some(clip);
         app.document = Some(self.doc);
         app.remember_project();
@@ -203,6 +212,11 @@ impl Studio {
     }
     fn snapshot(&self, destination: &Path) -> Result<Project> {
         let clip = self.clip.as_ref().context("Сначала откройте видео")?;
+        ensure!(
+            clip.settings
+                .is_none_or(|rendered| rendered == self.settings),
+            "Настройки изменились. Сначала нажмите «Создать эффект» или верните настройки результата."
+        );
         let src = if clip.settings.is_some() {
             self.alternate.as_ref().context("Нет исходника")?
         } else {

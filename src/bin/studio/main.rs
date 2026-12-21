@@ -372,7 +372,12 @@ impl Studio {
             egui::DragValue::new(&mut s.seed).range(0..=u32::MAX as u64),
         );
         if button(ui, rect(x + 164., 473., 98., 30.), "Сбросить", false, true) {
-            *s = Settings::default()
+            let in_mix = s.effect.is_none();
+            *s = Settings::default();
+            if in_mix {
+                s.effect = None;
+                s.mix.freeze = max_headroom_effect::FreezeStyle::all();
+            }
         }
         if let Some(w) = &self.work {
             if button(ui, rect(x, h - 93., 262., 48.), "Отменить", false, true) {
@@ -541,6 +546,8 @@ impl Studio {
         if self.pending.is_some() {
             ui.disable();
         }
+        let ready = self.clip.as_ref().and_then(|c| c.settings);
+        let stale = ready.is_some_and(|s| s != self.settings);
         let available = self
             .clip
             .as_ref()
@@ -548,14 +555,21 @@ impl Studio {
         if button(
             ui,
             rect(w - 433., 18., 104., 40.),
-            "Монтаж",
+            if stale {
+                "Вернуть"
+            } else {
+                "Монтаж"
+            },
             self.editor.is_some(),
             available && idle && self.work.is_none(),
         ) {
-            self.begin_edit();
+            if let Some(settings) = ready.filter(|_| stale) {
+                self.settings = settings;
+                self.status = "Возвращены настройки показанного результата".into();
+            } else {
+                self.begin_edit();
+            }
         }
-        let ready = self.clip.as_ref().and_then(|c| c.settings);
-        let stale = ready.is_some_and(|s| s != self.settings);
         if button(
             ui,
             rect(w - 166., 18., 146., 40.),
@@ -599,15 +613,10 @@ impl Studio {
         if let Err(e) = self.preview(ui, w - 358., h) {
             self.status = format!("{e:#}")
         }
-        let tip;
         let status = if idle && !self.settings.can_generate() {
             "Выберите хотя бы один эффект в меню «Состав»."
         } else if stale && idle {
-            tip = format!(
-                "{}  /  Настройки изменились. Создайте эффект заново.",
-                self.status
-            );
-            &tip
+            "Показан прежний результат. Нажмите «Создать эффект» или «Вернуть»."
         } else {
             &self.status
         };

@@ -944,3 +944,111 @@ fn mix_freeze_styles_stay_open() {
     );
     assert_eq!(app.settings.freeze.count(), 0);
 }
+#[test]
+fn reset_in_mix_restores_every_freeze_style() {
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    app.settings.effect = None;
+    app.settings.mode = 'B';
+    app.settings.copies = 5;
+    app.settings.millis = 240;
+    app.settings.seed = 71;
+    app.settings.interval = 9;
+    app.settings.insert.probability = 0;
+    app.settings.mix.speech = [false; 4];
+    app.settings.mix.random_insert = false;
+    app.settings.mix.freeze = Default::default();
+    click(&ctx, &mut app, 1075., 488.);
+    let s = app.settings;
+    assert_eq!(s.effect, None);
+    assert_eq!(s.mix.count(), 5);
+    assert_eq!(s.freeze_for(max_headroom_effect::Effect::Freeze).count(), 5);
+    assert_eq!(
+        (s.mode, s.interval, s.copies, s.millis, s.seed),
+        ('D', 4, 0, 0, 42)
+    );
+    assert_eq!(s.insert, Settings::default().insert);
+    assert!(s.can_generate());
+    click(&ctx, &mut app, 1070., 111.);
+    find_label(&ctx, &mut app, "Стиль Freeze (5/5)");
+}
+#[test]
+#[ignore = "Requires STUDIO_PROJECT and STUDIO_EXPORT_DIR with a new directory"]
+fn apply_saved_mix() {
+    use max_headroom_effect::{Effect, manual::Block};
+    let src = PathBuf::from(std::env::var_os("STUDIO_PROJECT").unwrap());
+    let dir = PathBuf::from(std::env::var_os("STUDIO_EXPORT_DIR").unwrap());
+    let raw = std::fs::read(&src).unwrap();
+    let p: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    let blocks: Vec<Block> = serde_json::from_value(p["blocks"].clone()).unwrap();
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    app.open(src.clone());
+    wait(&mut app);
+    assert!(app.editor.is_some(), "{}", app.status);
+    assert_eq!(app.settings.effect, None);
+    assert_eq!(app.editor.as_ref().unwrap().blocks(), blocks);
+    click(&ctx, &mut app, 980., 676.);
+    wait(&mut app);
+    assert!(app.editor.is_none(), "{}", app.status);
+    let c = app.clip.as_ref().unwrap();
+    assert_eq!(c.events.iter().map(Block::from).collect::<Vec<_>>(), blocks);
+    let inserts = c
+        .events
+        .iter()
+        .filter(|e| matches!(e.effect, Effect::Insert(_)))
+        .count();
+    println!(
+        "{} frames, {} local, {} inserts",
+        c.times.len() - 1,
+        blocks.len() - inserts,
+        inserts
+    );
+    std::fs::create_dir(&dir).unwrap();
+    c.save(&dir.join("saved.mp4")).unwrap();
+    let report = serde_json::json!({"variants":{"D":c.events}});
+    std::fs::write(
+        dir.join("plan.json"),
+        serde_json::to_vec_pretty(&report).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(src).unwrap(), raw);
+}
+#[test]
+#[ignore = "Requires STUDIO_INPUT pointing at a recording with pauses"]
+fn changing_to_mix_must_not_save_old_insert_plan_as_mix() {
+    use max_headroom_effect::{Effect, manual::Block};
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    app.open(std::env::var_os("STUDIO_INPUT").unwrap().into());
+    wait(&mut app);
+    app.settings.effect = Some(Effect::Insert(Default::default()));
+    app.settings.insert.probability = 100;
+    app.start(true);
+    wait(&mut app);
+    let old = &app.clip.as_ref().unwrap().events;
+    assert!(!old.is_empty() && old.iter().all(|e| matches!(e.effect, Effect::Insert(_))));
+    let blocks = old.iter().map(Block::from).collect::<Vec<_>>();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("source.mhr");
+    app.save_project(&file, false).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    click(&ctx, &mut app, 990., 111.);
+    press_label(&ctx, &mut app, "Mix / все эффекты");
+    assert!(app.settings.effect.is_none());
+    assert!(
+        app.save_project(&file, true).is_err(),
+        "Saved old insert-only blocks with the new Mix settings"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert_eq!(
+        app.clip
+            .as_ref()
+            .unwrap()
+            .events
+            .iter()
+            .map(Block::from)
+            .collect::<Vec<_>>(),
+        blocks
+    );
+}

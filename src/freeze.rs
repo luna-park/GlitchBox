@@ -13,6 +13,15 @@ impl FreezeStyle {
     pub(crate) fn is_classic(&self) -> bool {
         *self == Self::default()
     }
+    pub fn all() -> Self {
+        Self {
+            jitter: true,
+            ping_pong: true,
+            zoom: true,
+            glitch: true,
+            audio: true,
+        }
+    }
     pub fn signal() -> Self {
         Self {
             jitter: true,
