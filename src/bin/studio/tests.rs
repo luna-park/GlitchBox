@@ -1,0 +1,584 @@
+use super::*;
+
+fn click(ctx: &egui::Context, app: &mut Studio, x: f32, y: f32) {
+    let pos = pos2(x, y);
+    for state in [None, Some(true), Some(false)] {
+        let mut events = vec![egui::Event::PointerMoved(pos)];
+        if let Some(pressed) = state {
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            })
+        }
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect(0., 0., 1160., 740.)),
+                events,
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        output.textures_delta.clear();
+    }
+}
+#[test]
+fn edit_controls() {
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    click(&ctx, &mut app, 885., 189.);
+    assert_eq!(app.settings.mode, 'A');
+    click(&ctx, &mut app, 1097., 363.);
+    assert_eq!(app.settings.copies, 5);
+    click(&ctx, &mut app, 885., 440.);
+    assert_eq!(app.settings.millis, 160);
+    click(&ctx, &mut app, 1075., 488.);
+    assert_eq!(app.settings, Settings::default());
+}
+fn wait(app: &mut Studio) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    while app.work.is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(30));
+        app.finish();
+    }
+}
+#[test]
+#[ignore = "Requires STUDIO_INPUT, local models and FFmpeg"]
+fn render_and_save() {
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    let path = std::env::var_os("STUDIO_INPUT").unwrap();
+    app.open(path.clone().into());
+    wait(&mut app);
+    assert!(app.clip.is_some(), "{}", app.status);
+    click(&ctx, &mut app, 420., 588.);
+    let c = app.clip.as_mut().unwrap();
+    assert!((c.pos / c.duration - 0.5).abs() < 0.02);
+    c.frame(&ctx).unwrap();
+    click(&ctx, &mut app, 885., 440.);
+    click(&ctx, &mut app, 1097., 363.);
+    click(&ctx, &mut app, 980., 666.);
+    assert!(app.work.is_some());
+    wait(&mut app);
+    let c = app
+        .clip
+        .as_mut()
+        .unwrap_or_else(|| panic!("{}", app.status));
+    assert_eq!(c.settings, Some(app.settings));
+    assert!(!c.events.is_empty());
+    for i in 0..c.events.len() {
+        let event = &c.events[i];
+        assert_eq!(event.copies, 5);
+        c.pos = event.first_insert_s;
+        c.frame(&ctx).unwrap();
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let export = folder.path().join("export.mp4");
+    c.save(&export).unwrap();
+    assert_eq!(
+        std::fs::read(&export).unwrap(),
+        std::fs::read(&c.file).unwrap()
+    );
+    assert!(c.save(&export).is_err());
+    println!("{} events, {:.3} s", c.events.len(), c.duration);
+    let expected: Vec<_> = c
+        .events
+        .iter()
+        .map(max_headroom_effect::manual::Block::from)
+        .collect();
+    let event = &c.events[0];
+    let src_time = event.source_s[0] + 0.01;
+    c.pos = event.first_insert_s + 0.01;
+    let path_auto = folder.path().join("auto.mhr");
+    app.save_project(&path_auto, false).unwrap();
+    let mut from_auto = Studio::default();
+    from_auto.open(path_auto);
+    wait(&mut from_auto);
+    assert_eq!(from_auto.editor.as_ref().unwrap().blocks(), expected);
+    assert_eq!(from_auto.settings, app.settings);
+    assert!((from_auto.clip.as_ref().unwrap().pos - src_time).abs() < 0.0001);
+    drop(from_auto);
+    click(&ctx, &mut app, 770., 40.);
+    assert_eq!(app.editor.as_ref().unwrap().blocks(), expected);
+    assert!((app.clip.as_ref().unwrap().pos - src_time).abs() < 0.0001);
+    click(&ctx, &mut app, 950., 175.);
+    click(&ctx, &mut app, 1000., 470.);
+    assert_eq!(app.editor.as_ref().unwrap().blocks(), expected[1..]);
+    click(&ctx, &mut app, 980., 676.);
+    wait(&mut app);
+    assert!(app.editor.is_none(), "{}", app.status);
+    let edited = app.clip.as_ref().unwrap();
+    assert_eq!(
+        edited
+            .events
+            .iter()
+            .map(max_headroom_effect::manual::Block::from)
+            .collect::<Vec<_>>(),
+        expected[1..]
+    );
+    app.open(path.into());
+    click(&ctx, &mut app, 980., 666.);
+    wait(&mut app);
+    assert_eq!(app.status, "Отменено");
+}
+fn drag(ctx: &egui::Context, app: &mut Studio, from: f32, to: f32) {
+    drag_with_shift(ctx, app, from, to, false)
+}
+fn drag_with_shift(ctx: &egui::Context, app: &mut Studio, from: f32, to: f32, shift: bool) {
+    let modifiers = egui::Modifiers {
+        shift,
+        ..Default::default()
+    };
+    for (x, state) in [
+        (from, None),
+        (from, Some(true)),
+        (to, None),
+        (to, Some(false)),
+    ] {
+        let pos = pos2(x, 585.);
+        let mut events = vec![
+            egui::Event::ModifiersChanged(modifiers),
+            egui::Event::PointerMoved(pos),
+        ];
+        if let Some(pressed) = state {
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+            })
+        }
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect(0., 0., 1160., 740.)),
+                events,
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        output.textures_delta.clear();
+    }
+}
+#[test]
+#[ignore = "Requires STUDIO_INPUT pointing at a short video with audio"]
+fn manual_edit_export() {
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    app.open(std::env::var_os("STUDIO_INPUT").unwrap().into());
+    wait(&mut app);
+    assert!(app.clip.is_some(), "{}", app.status);
+    let frames = app.clip.as_ref().unwrap().times.len() - 1;
+    let blocks = |a: &Studio| a.editor.as_ref().unwrap().blocks();
+    click(&ctx, &mut app, 770., 40.);
+    click(&ctx, &mut app, 220., 590.);
+    click(&ctx, &mut app, 950., 175.);
+    let first = blocks(&app)[0];
+    let coords = |a: &Studio| {
+        let b = blocks(a)[0];
+        let c = a.clip.as_ref().unwrap();
+        let x = |i: usize| 20. + 802. * (c.times[i] / c.duration) as f32;
+        (x(b.start), x(b.end))
+    };
+    let (l, r) = coords(&app);
+    drag(&ctx, &mut app, (l + r) / 2., (l + r) / 2. + 40.);
+    let moved = blocks(&app)[0];
+    assert!(moved.start > first.start);
+    assert_eq!(moved.end - moved.start, first.end - first.start);
+    click(&ctx, &mut app, 910., 225.);
+    assert_eq!(blocks(&app)[0], first);
+    click(&ctx, &mut app, 1050., 225.);
+    assert_eq!(blocks(&app)[0], moved);
+    let (l, r) = coords(&app);
+    drag(&ctx, &mut app, l - 4., l - 26.);
+    drag(&ctx, &mut app, r + 4., r + 20.);
+    assert!(blocks(&app)[0].start < moved.start);
+    assert!(blocks(&app)[0].end > moved.end);
+    click(&ctx, &mut app, 1100., 418.);
+    assert_eq!(blocks(&app)[0].copies, 5);
+    click(&ctx, &mut app, 1010., 470.);
+    assert!(blocks(&app).is_empty());
+    click(&ctx, &mut app, 910., 225.);
+    click(&ctx, &mut app, 590., 585.);
+    click(&ctx, &mut app, 950., 175.);
+    let plan = blocks(&app);
+    assert_eq!(plan.len(), 2);
+    let total = frames
+        + plan
+            .iter()
+            .map(|b| (b.end - b.start) * b.copies)
+            .sum::<usize>();
+    click(&ctx, &mut app, 980., 676.);
+    assert!(app.work.is_some());
+    wait(&mut app);
+    assert!(app.editor.is_none(), "{}", app.status);
+    let c = app.clip.as_ref().unwrap();
+    assert_eq!(c.times.len() - 1, total);
+    assert_eq!(
+        c.events
+            .iter()
+            .map(max_headroom_effect::manual::Block::from)
+            .collect::<Vec<_>>(),
+        plan
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("manual.mp4");
+    c.save(&dest).unwrap();
+    assert_eq!(
+        std::fs::read(dest).unwrap(),
+        std::fs::read(&c.file).unwrap()
+    );
+    println!("{} -> {} frames, {:?}", frames, total, plan);
+    click(&ctx, &mut app, 770., 40.);
+    assert_eq!(blocks(&app), plan);
+    click(&ctx, &mut app, 950., 627.);
+    assert!(app.editor.is_none());
+    assert_eq!(app.clip.as_ref().unwrap().times.len() - 1, total);
+}
+#[test]
+#[ignore = "Requires STUDIO_INPUT pointing at a short video with speech, models and FFmpeg"]
+fn regenerate_region() {
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    app.open(std::env::var_os("STUDIO_INPUT").unwrap().into());
+    wait(&mut app);
+    assert!(app.clip.is_some(), "{}", app.status);
+    let blocks = |a: &Studio| a.editor.as_ref().unwrap().blocks();
+    click(&ctx, &mut app, 770., 40.);
+    for x in [65., 430., 770.] {
+        click(&ctx, &mut app, x, 580.);
+        click(&ctx, &mut app, 930., 177.);
+    }
+    let orig = blocks(&app);
+    assert_eq!(orig.len(), 3);
+    click(&ctx, &mut app, 735., 660.);
+    drag(&ctx, &mut app, 681., 161.);
+    let region = app
+        .editor
+        .as_ref()
+        .unwrap()
+        .selection
+        .range
+        .clone()
+        .unwrap();
+    assert!(region.start > orig[0].end && region.end < orig[2].start);
+    click(&ctx, &mut app, 980., 390.);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while app.editor.as_ref().unwrap().selection.busy() {
+        assert!(std::time::Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(30));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect(0., 0., 1160., 740.)),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+    }
+    let updated = blocks(&app);
+    assert_ne!(
+        orig,
+        updated,
+        "{}",
+        app.editor.as_ref().unwrap().selection.message
+    );
+    assert_eq!(updated[0], orig[0]);
+    assert_eq!(updated.last(), orig.last());
+    assert!(
+        updated[1..updated.len() - 1]
+            .iter()
+            .all(|b| b.start >= region.start && b.end <= region.end)
+    );
+    click(&ctx, &mut app, 910., 225.);
+    assert_eq!(blocks(&app), orig);
+    click(&ctx, &mut app, 1050., 225.);
+    assert_eq!(blocks(&app), updated);
+    click(&ctx, &mut app, 980., 390.);
+    assert_eq!(blocks(&app), updated);
+    click(&ctx, &mut app, 735., 660.);
+    drag_with_shift(&ctx, &mut app, 161., 681., true);
+    assert_eq!(
+        app.editor.as_ref().unwrap().selection.range,
+        Some(region.clone())
+    );
+    click(&ctx, &mut app, 1090., 342.);
+    assert_eq!(app.editor.as_ref().unwrap().selection.settings.seed, 43);
+    click(&ctx, &mut app, 980., 390.);
+    let last = blocks(&app);
+    assert_ne!(updated, last);
+    assert_eq!(last[0], orig[0]);
+    assert_eq!(last.last(), orig.last());
+    let total = app.clip.as_ref().unwrap().times.len()
+        + last
+            .iter()
+            .map(|b| (b.end - b.start) * b.copies)
+            .sum::<usize>();
+    click(&ctx, &mut app, 980., 676.);
+    wait(&mut app);
+    assert!(app.editor.is_none(), "{}", app.status);
+    let c = app.clip.as_ref().unwrap();
+    assert_eq!(c.times.len(), total);
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("region.mp4");
+    c.save(&dest).unwrap();
+    assert_eq!(
+        std::fs::read(dest).unwrap(),
+        std::fs::read(&c.file).unwrap()
+    );
+    println!(
+        "region {:?}, {} blocks, {} frames",
+        region,
+        last.len(),
+        total - 1
+    );
+}
+#[test]
+#[ignore = "Requires STUDIO_INPUT pointing at a short video with audio and FFmpeg"]
+fn project_roundtrip() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Сцена 1");
+    std::fs::create_dir(&folder).unwrap();
+    let file = folder.join("материал для монтажа.mp4");
+    std::fs::copy(std::env::var_os("STUDIO_INPUT").unwrap(), &file).unwrap();
+    let path = folder.join("версия 1.mhr");
+    let mut app = Studio::default();
+    app.open(file);
+    wait(&mut app);
+    assert!(app.clip.is_some(), "{}", app.status);
+    app.settings.seed = 71;
+    click(&ctx, &mut app, 770., 40.);
+    click(&ctx, &mut app, 240., 588.);
+    click(&ctx, &mut app, 940., 178.);
+    click(&ctx, &mut app, 1097., 418.);
+    drag_with_shift(&ctx, &mut app, 300., 650., true);
+    click(&ctx, &mut app, 1090., 342.);
+    let draft = app.editor.as_ref().unwrap();
+    let expected = draft.blocks();
+    let range = draft.selection.range.clone().unwrap();
+    let cursor = app.clip.as_ref().unwrap().pos;
+    assert_eq!(expected[0].copies, 5);
+    app.save_project(&path, false).unwrap();
+    assert!(app.save_project(&path, false).is_err());
+    app.settings.interval = 3;
+    let modifiers = egui::Modifiers {
+        command: true,
+        ctrl: true,
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(rect(0., 0., 1160., 740.)),
+            events: vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::Key {
+                    key: egui::Key::S,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+            ],
+            ..Default::default()
+        },
+        |ui| app.draw(ui),
+    );
+    out.textures_delta.clear();
+    assert!(app.status.contains("сохранён"), "{}", app.status);
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.len() < 2048);
+    let data: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(data["source"], "материал для монтажа.mp4");
+    drop(app);
+    let moved = dir.path().join("Сцена 2");
+    std::fs::rename(&folder, &moved).unwrap();
+    let path = moved.join("версия 1.mhr");
+    let mut restored = Studio::default();
+    restored.open(path.clone());
+    wait(&mut restored);
+    let editor = restored
+        .editor
+        .as_ref()
+        .unwrap_or_else(|| panic!("{}", restored.status));
+    assert_eq!(editor.blocks(), expected);
+    assert_eq!(editor.selection.range, Some(range));
+    assert_eq!(editor.selection.settings.seed, 72);
+    assert_eq!(restored.settings.seed, 71);
+    assert_eq!(restored.settings.interval, 3);
+    assert!((restored.clip.as_ref().unwrap().pos - cursor).abs() < 0.00001);
+    std::fs::write(&path, b"external edit").unwrap();
+    assert!(restored.save_project(&path, true).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"external edit");
+    click(&ctx, &mut restored, 980., 676.);
+    wait(&mut restored);
+    let result = restored.clip.as_mut().unwrap();
+    assert_eq!(result.events.len(), 1, "{}", restored.status);
+    let e = &result.events[0];
+    result.pos = e.first_insert_s + 0.01;
+    let wanted = e.source_s[0] + 0.01;
+    let final_path = moved.join("готовый.mhr");
+    restored.save_project(&final_path, false).unwrap();
+    let mut reopened = Studio::default();
+    reopened.open(final_path.clone());
+    wait(&mut reopened);
+    assert_eq!(reopened.editor.as_ref().unwrap().blocks(), expected);
+    assert!((reopened.clip.as_ref().unwrap().pos - wanted).abs() < 0.00001);
+    let bad = moved.join("bad.mhr");
+    let mut changed = data;
+    changed["sha256"] = serde_json::json!("0".repeat(64));
+    std::fs::write(&bad, serde_json::to_vec(&changed).unwrap()).unwrap();
+    reopened.open(bad);
+    wait(&mut reopened);
+    assert!(reopened.status.contains("отличается"));
+    assert_eq!(reopened.document.as_ref().unwrap().path, final_path);
+    assert_eq!(reopened.editor.as_ref().unwrap().blocks(), expected);
+    println!(
+        "Draft: {} bytes, {} blocks, restored result cursor {:.4}",
+        bytes.len(),
+        expected.len(),
+        wanted
+    );
+}
+
+// Obtain button positions from the actual egui popup, not a second menu model.
+fn find_label(ctx: &egui::Context, app: &mut Studio, needle: &str) -> egui::Pos2 {
+    let mut labels = Vec::new();
+    for _ in 0..6 {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect(0., 0., 1160., 740.)),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        out.textures_delta.clear();
+        labels.clear();
+        for shape in out.shapes {
+            if let egui::Shape::Text(t) = shape.shape {
+                labels.push((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5));
+            }
+        }
+    }
+    labels
+        .iter()
+        .rev()
+        .find(|(s, _)| s == needle || s.starts_with(&format!("{needle}   ·")))
+        .unwrap_or_else(|| panic!("missing {needle}: {labels:?}"))
+        .1
+}
+fn press_label(ctx: &egui::Context, app: &mut Studio, needle: &str) {
+    let p = find_label(ctx, app, needle);
+    click(ctx, app, p.x, p.y);
+}
+#[test]
+fn popup_order_and_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("scene.mhr");
+    std::fs::write(&file, b"unchanged").unwrap();
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    app.recent.remember(&file).unwrap();
+    click(&ctx, &mut app, 540., 36.);
+    let mut last = 0.;
+    for needle in [
+        "Новый",
+        "Открыть…",
+        "Недавние проекты",
+        "Сохранить",
+        "Сохранить как…",
+    ] {
+        let p = find_label(&ctx, &mut app, needle);
+        assert!(p.y > last);
+        last = p.y;
+    }
+    press_label(&ctx, &mut app, "Недавние проекты");
+    find_label(&ctx, &mut app, "1  scene.mhr");
+    press_label(&ctx, &mut app, "Очистить список");
+    assert!(app.recent.entries.is_empty());
+    assert_eq!(std::fs::read(file).unwrap(), b"unchanged");
+}
+#[test]
+#[ignore = "Requires STUDIO_INPUT pointing at a short video with audio and FFmpeg"]
+fn recent_menu_protects_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = dir.path().join("recent.json");
+    let a = dir.path().join("Сцена 1.mhr");
+    let b = dir.path().join("Сцена 2.mhr");
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    app.recent = recent::Recent::read(history.clone());
+    app.open(std::env::var_os("STUDIO_INPUT").unwrap().into());
+    wait(&mut app);
+    assert!(app.dirty());
+    assert!(app.recent.entries.is_empty());
+    app.save_project(&a, false).unwrap();
+    app.settings.seed = 765;
+    app.save_project(&b, false).unwrap();
+    app.clip.as_mut().unwrap().pos = 1.;
+    assert!(!app.dirty());
+    app.begin_edit();
+    assert!(!app.dirty());
+    click(&ctx, &mut app, 950., 175.);
+    assert!(app.dirty());
+    let mut close = egui::RawInput {
+        screen_rect: Some(rect(0., 0., 1160., 740.)),
+        ..Default::default()
+    };
+    close
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let mut out = ctx.run_ui(close, |ui| app.draw(ui));
+    out.textures_delta.clear();
+    assert!(matches!(app.pending, Some(menu::Action::Close)));
+    assert!(
+        out.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::ViewportCommand::CancelClose))
+    );
+    press_label(&ctx, &mut app, "Отмена");
+    assert!(app.pending.is_none() && app.dirty());
+    let recent_a = |app: &mut Studio| {
+        click(&ctx, app, 540., 36.);
+        press_label(&ctx, app, "Недавние проекты");
+        press_label(&ctx, app, "2  Сцена 1.mhr");
+    };
+    recent_a(&mut app);
+    assert!(matches!(app.pending,Some(menu::Action::Open(ref p)) if p==&a));
+    assert!(app.work.is_none());
+    press_label(&ctx, &mut app, "Отмена");
+    assert!(app.pending.is_none() && app.dirty());
+    recent_a(&mut app);
+    press_label(&ctx, &mut app, "Сохранить");
+    wait(&mut app);
+    assert_eq!(app.settings.seed, 42);
+    assert!(!app.dirty());
+    assert_eq!(
+        recent::Recent::read(history).entries,
+        [a.clone(), b.clone()]
+    );
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&b).unwrap()).unwrap();
+    assert_eq!(saved["blocks"].as_array().unwrap().len(), 1);
+    app.open(dir.path().join("missing.mhr"));
+    assert!(app.work.is_none() && app.status.contains("Ошибка открытия"));
+    assert_eq!(app.recent.entries, [a.clone(), b.clone()]);
+    app.settings.seed = 114;
+    std::fs::write(&a, b"external").unwrap();
+    click(&ctx, &mut app, 540., 36.);
+    press_label(&ctx, &mut app, "Новый");
+    press_label(&ctx, &mut app, "Сохранить");
+    assert!(app.dirty() && app.clip.is_some());
+    assert!(app.status.contains("изменён на диске"), "{}", app.status);
+    assert_eq!(std::fs::read(&a).unwrap(), b"external");
+    click(&ctx, &mut app, 540., 36.);
+    press_label(&ctx, &mut app, "Новый");
+    press_label(&ctx, &mut app, "Не сохранять");
+    assert!(app.clip.is_none() && app.document.is_none());
+    assert_eq!(app.settings, Settings::default());
+    assert_eq!(app.recent.entries.len(), 2);
+}

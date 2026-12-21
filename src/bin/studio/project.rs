@@ -1,0 +1,371 @@
+use super::{Clip, Studio, Work, edit::Editor};
+use anyhow::{Context, Result, ensure};
+use max_headroom_effect::{Job, Settings, manual::Block};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{Read, Write},
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+    thread,
+};
+
+pub(super) fn fingerprint(job: &Job, path: &Path) -> Result<String> {
+    let mut file =
+        fs::File::open(path).with_context(|| format!("Не удалось открыть {}", path.display()))?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0; 256 * 1024];
+    loop {
+        ensure!(!job.cancelled(), "Отменено");
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Project {
+    version: u32,
+    source: PathBuf,
+    sha256: String,
+    frames: usize,
+    settings: Settings,
+    cursor: f64,
+    blocks: Option<Vec<Block>>,
+    selection: Option<Range<usize>>,
+    region_settings: Settings,
+}
+
+pub(super) struct Document {
+    pub path: PathBuf,
+    contents: Vec<u8>,
+    settings: Settings,
+    blocks: Vec<Block>,
+    relocated: bool,
+}
+pub(super) struct Restore {
+    doc: Document,
+    project: Project,
+}
+
+pub(super) fn is_project(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("mhr"))
+}
+impl Project {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.version == 1,
+            "Неподдерживаемая версия проекта: {}",
+            self.version
+        );
+        self.settings.validate()?;
+        self.region_settings.validate()?;
+        ensure!(
+            self.frames > 0 && self.cursor.is_finite() && self.cursor >= 0.,
+            "Некорректная шкала проекта"
+        );
+        ensure!(
+            !self.source.as_os_str().is_empty() && !is_project(&self.source),
+            "Нет ссылки на видео"
+        );
+        ensure!(
+            self.sha256.len() == 64 && self.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Некорректная контрольная сумма"
+        );
+        if let Some(range) = &self.selection {
+            ensure!(
+                self.blocks.is_some() && range.start < range.end && range.end <= self.frames,
+                "Некорректное выделение"
+            );
+        }
+        let mut last = 0;
+        for b in self.blocks.iter().flatten() {
+            ensure!(
+                last <= b.start
+                    && b.start < b.end
+                    && b.end <= self.frames
+                    && (1..=5).contains(&b.copies),
+                "Некорректные блоки проекта"
+            );
+            last = b.end;
+        }
+        Ok(())
+    }
+}
+
+impl Restore {
+    pub fn read(path: &Path) -> Result<Self> {
+        let path = std::path::absolute(path)?;
+        let mut contents = vec![];
+        fs::File::open(&path)?
+            .take(16 * 1024 * 1024 + 1)
+            .read_to_end(&mut contents)?;
+        ensure!(
+            contents.len() <= 16 * 1024 * 1024,
+            "Файл проекта слишком велик"
+        );
+        let mut project: Project =
+            serde_json::from_slice(&contents).context("Не удалось прочитать проект .mhr")?;
+        project.validate()?;
+        if !project.source.is_absolute() {
+            project.source = path
+                .parent()
+                .context("Папка проекта")?
+                .join(&project.source);
+        }
+        Ok(Self {
+            doc: Document {
+                path,
+                contents,
+                settings: project.settings,
+                blocks: project.blocks.clone().unwrap_or_default(),
+                relocated: false,
+            },
+            project,
+        })
+    }
+
+    fn load(&self, job: &Job) -> Result<Clip> {
+        let clip = Clip::load_source(job, &self.project.source, Some(&self.project.sha256))?;
+        ensure!(
+            self.project.frames == clip.times.len() - 1
+                && self.project.cursor <= clip.duration + 0.001,
+            "Временная шкала видео отличается от проекта"
+        );
+        Ok(clip)
+    }
+    pub fn install(self, app: &mut Studio, mut clip: Clip) {
+        let p = self.project;
+        clip.pos = p.cursor.min(clip.duration);
+        app.source = Some(p.source);
+        app.settings = p.settings;
+        app.alternate = None;
+        app.editor = p
+            .blocks
+            .map(|blocks| Editor::restore(blocks, p.region_settings, p.selection));
+        app.status = if app.editor.is_some() {
+            "Проект открыт. Для просмотра с эффектами нажмите «Применить»."
+        } else {
+            "Проект открыт."
+        }
+        .into();
+        app.clip = Some(clip);
+        app.document = Some(self.doc);
+        app.remember_project();
+    }
+}
+
+impl Studio {
+    pub(super) fn dirty(&self) -> bool {
+        let Some(clip) = &self.clip else { return false };
+        let Some(doc) = &self.document else {
+            return true;
+        };
+        if doc.relocated || doc.settings != self.settings {
+            return true;
+        }
+        if let Some(editor) = &self.editor {
+            !editor.matches_blocks(&doc.blocks)
+        } else {
+            clip.events
+                .iter()
+                .map(Block::from)
+                .ne(doc.blocks.iter().copied())
+        }
+    }
+    fn snapshot(&self, destination: &Path) -> Result<Project> {
+        let clip = self.clip.as_ref().context("Сначала откройте видео")?;
+        let src = if clip.settings.is_some() {
+            self.alternate.as_ref().context("Нет исходника")?
+        } else {
+            clip
+        };
+        let full = std::path::absolute(&src.file)?;
+        let folder = destination.parent().context("Папка проекта")?;
+        let source = full.strip_prefix(folder).unwrap_or(&full).to_owned();
+        let blocks = self.editor.as_ref().map(Editor::blocks).or_else(|| {
+            clip.settings
+                .map(|_| clip.events.iter().map(Block::from).collect())
+        });
+        let p = Project {
+            version: 1,
+            source,
+            sha256: src.sha256.clone(),
+            frames: src.times.len() - 1,
+            settings: self.settings,
+            cursor: clip.source_position().clamp(0., src.duration),
+            blocks,
+            selection: self.editor.as_ref().and_then(|e| e.selection.range.clone()),
+            region_settings: self
+                .editor
+                .as_ref()
+                .map_or(self.settings, |e| e.selection.settings),
+        };
+        p.validate()?;
+        Ok(p)
+    }
+    pub(super) fn save_project(&mut self, path: &Path, replace: bool) -> Result<()> {
+        ensure!(is_project(path), "Используйте расширение .mhr");
+        let path = std::path::absolute(path)?;
+        let project = self.snapshot(&path)?;
+        let contents = serde_json::to_vec_pretty(&project)?;
+        ensure!(contents.len() <= 16 * 1024 * 1024, "Проект слишком велик");
+        let mut staged = tempfile::NamedTempFile::new_in(path.parent().context("Папка проекта")?)?;
+        staged.write_all(&contents)?;
+        staged.as_file().sync_all()?;
+        if replace && path.exists() {
+            if let Some(doc) = self.document.as_ref().filter(|d| d.path == path) {
+                ensure!(
+                    fs::read(&path)? == doc.contents,
+                    "Проект изменён на диске. Сохраните под новым именем."
+                );
+            } else {
+                Restore::read(&path)
+                    .context("Выберите новое имя, этот файл не является проектом")?;
+            }
+            staged.persist(&path)?;
+        } else {
+            staged.persist_noclobber(&path)?;
+        }
+        self.status = format!("Проект сохранён: {}", path.display());
+        self.document = Some(Document {
+            path,
+            contents,
+            settings: project.settings,
+            blocks: project.blocks.unwrap_or_default(),
+            relocated: false,
+        });
+        self.remember_project();
+        Ok(())
+    }
+    pub(super) fn save_dialog(&mut self, as_new: bool) -> bool {
+        if let Some(c) = &self.clip {
+            c.pause()
+        }
+        let mut path = self
+            .document
+            .as_ref()
+            .filter(|_| !as_new)
+            .map(|d| d.path.clone());
+        if path.is_none() {
+            let name = self
+                .document
+                .as_ref()
+                .map(|d| &d.path)
+                .or(self.source.as_ref())
+                .and_then(|p| p.file_stem())
+                .unwrap_or_default()
+                .to_string_lossy();
+            path = rfd::FileDialog::new()
+                .add_filter("MaxHeadRoomEffect", &["mhr"])
+                .set_file_name(format!("{name}.mhr"))
+                .save_file();
+        }
+        if let Some(mut file) = path {
+            if file.extension().is_none() {
+                file.set_extension("mhr");
+            }
+            if let Err(e) = self.save_project(&file, true) {
+                self.status = format!("Ошибка сохранения: {e:#}");
+                return false;
+            }
+            return true;
+        }
+        false
+    }
+    pub(super) fn open_project(&mut self, path: &Path) -> Result<()> {
+        let mut restore = Restore::read(path)?;
+        if !restore.project.source.is_file() {
+            let Some(new) = rfd::FileDialog::new()
+                .set_title("Исходник не найден. Укажите исходное видео")
+                .add_filter("Видео", &["mp4", "mkv", "mov", "avi", "webm", "m4v"])
+                .pick_file()
+            else {
+                self.status = "Открытие отменено".into();
+                return Ok(());
+            };
+            restore.project.source = new;
+            restore.doc.relocated = true;
+        }
+        if let Some(c) = &self.clip {
+            c.pause()
+        }
+        let token = Arc::new(Job::default());
+        let job = token.clone();
+        let restore = Arc::new(restore);
+        let loading = restore.clone();
+        self.status = "Проверка видео и открытие проекта...".into();
+        self.work = Some(Work {
+            new_video: false,
+            token,
+            restore: Some(restore),
+            handle: thread::spawn(move || loading.load(&job)),
+        });
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample() -> Project {
+        Project {
+            version: 1,
+            source: "ролик с пробелами.mp4".into(),
+            sha256: "a".repeat(64),
+            frames: 50,
+            settings: Settings::default(),
+            cursor: 0.1,
+            blocks: Some(vec![Block {
+                start: 1,
+                end: 3,
+                copies: 2,
+            }]),
+            selection: Some(1..20),
+            region_settings: Settings::default(),
+        }
+    }
+    #[test]
+    fn invalid_project_data() {
+        let mut p = sample();
+        p.validate().unwrap();
+        p.version = 2;
+        assert!(p.validate().is_err());
+        p = sample();
+        p.blocks.as_mut().unwrap().push(Block {
+            start: 2,
+            end: 6,
+            copies: 1,
+        });
+        assert!(p.validate().is_err());
+        p = sample();
+        p.selection = Some(0..51);
+        assert!(p.validate().is_err());
+        p = sample();
+        p.settings.interval = 0;
+        assert!(p.validate().is_err());
+    }
+    #[test]
+    fn missing_or_changed_source() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("пример.mhr");
+        let p = sample();
+        fs::write(&path, serde_json::to_vec(&p).unwrap()).unwrap();
+        let r = Restore::read(&path).unwrap();
+        assert_eq!(r.project.source, d.path().join(&p.source));
+        assert!(!r.project.source.is_file());
+        fs::write(&r.project.source, b"another video").unwrap();
+        assert!(
+            r.load(&Job::default())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("отличается")
+        );
+    }
+}

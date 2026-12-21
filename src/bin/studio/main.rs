@@ -1,0 +1,599 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+mod edit;
+mod menu;
+mod player;
+mod project;
+mod recent;
+mod selection;
+#[cfg(test)]
+mod tests;
+use anyhow::Result;
+use eframe::egui::{self, Align2, Color32 as C, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
+use max_headroom_effect::{Job, Settings};
+use player::Clip;
+use std::{path::PathBuf, sync::Arc, thread, time::Duration};
+
+const BG: C = C::from_rgb(16, 18, 21);
+const PANEL: C = C::from_rgb(28, 31, 36);
+const CONTROL: C = C::from_rgb(45, 50, 58);
+const LIME: C = C::from_rgb(197, 247, 91);
+const MUTED: C = C::from_rgb(170, 178, 190);
+const WHITE: C = C::from_rgb(243, 246, 249);
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::from_min_size(pos2(x, y), vec2(w, h))
+}
+fn text(ui: &Ui, x: f32, y: f32, size: f32, color: C, s: impl AsRef<str>) {
+    ui.painter().text(
+        pos2(x, y),
+        Align2::LEFT_CENTER,
+        s.as_ref(),
+        FontId::proportional(size),
+        color,
+    );
+}
+fn button(ui: &mut Ui, r: Rect, s: &str, active: bool, enabled: bool) -> bool {
+    let (bg, fg) = if !enabled {
+        (PANEL, MUTED)
+    } else if active {
+        (LIME, BG)
+    } else {
+        (CONTROL, WHITE)
+    };
+    ui.place(
+        r,
+        egui::Button::new(RichText::new(s).size(15.).color(fg))
+            .fill(bg)
+            .stroke(egui::Stroke::NONE)
+            .corner_radius(7)
+            .min_size(r.size())
+            .sense(if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            }),
+    )
+    .clicked()
+        && enabled
+}
+fn clock(t: f64) -> String {
+    format!("{:02}:{:05.2}", t as u64 / 60, t % 60.)
+}
+
+struct Work {
+    new_video: bool,
+    restore: Option<Arc<project::Restore>>,
+    token: Arc<Job>,
+    handle: thread::JoinHandle<Result<Clip>>,
+}
+#[derive(Default)]
+struct Studio {
+    recent: recent::Recent,
+    pending: Option<menu::Action>,
+    closing: bool,
+    document: Option<project::Document>,
+    source: Option<PathBuf>,
+    clip: Option<Clip>,
+    // Outside edit mode this holds the source. In edit mode it holds the previous render.
+    alternate: Option<Clip>,
+    editor: Option<edit::Editor>,
+    work: Option<Work>,
+    settings: Settings,
+    status: String,
+}
+impl Drop for Studio {
+    fn drop(&mut self) {
+        if let Some(w) = self.work.take() {
+            w.token.cancel();
+            let _ = w.handle.join();
+        }
+    }
+}
+impl Studio {
+    fn open(&mut self, file: PathBuf) {
+        if self.work.is_some() {
+            return;
+        }
+        if project::is_project(&file) {
+            if let Err(e) = self.open_project(&file) {
+                self.status = format!("Ошибка открытия: {e:#}")
+            }
+            return;
+        }
+        // Replace the current session only after the video has loaded.
+        let token = Arc::new(Job::default());
+        let job = token.clone();
+        self.status = "Подготовка видео...".into();
+        self.work = Some(Work {
+            new_video: true,
+            token,
+            restore: None,
+            handle: thread::spawn(move || Clip::load(&job, &file, None)),
+        });
+    }
+    fn begin_edit(&mut self) {
+        let Some(c) = &self.clip else { return };
+        c.pause();
+        let pos = c.source_position();
+        self.editor = Some(edit::Editor::new(c, self.settings));
+        if c.settings.is_some() {
+            std::mem::swap(&mut self.clip, &mut self.alternate);
+        }
+        if let Some(src) = &mut self.clip {
+            let _ = src.seek(pos);
+        }
+        self.status =
+            "Воспроизводится исходник. Нажмите «Применить», чтобы увидеть результат.".into();
+    }
+    fn discard(&mut self) {
+        self.editor = None;
+        if let Some(c) = &self.clip {
+            c.pause()
+        }
+        if self.alternate.is_some() {
+            std::mem::swap(&mut self.clip, &mut self.alternate);
+        }
+        self.status = "Правки отменены".into();
+    }
+    fn start(&mut self, render: bool) {
+        let Some(src) = self.source.clone() else {
+            return;
+        };
+        if self.work.is_some() {
+            return;
+        }
+        if let Some(c) = &self.clip {
+            c.pause()
+        }
+        let token = Arc::new(Job::default());
+        let job = token.clone();
+        let opts = render.then_some(self.settings);
+        let edits = self.editor.as_ref().map(edit::Editor::blocks);
+        self.status = if edits.is_some() {
+            "Применение правок..."
+        } else if render {
+            "Анализ речи и монтаж..."
+        } else {
+            "Подготовка видео..."
+        }
+        .into();
+        self.work = Some(Work {
+            new_video: false,
+            restore: None,
+            token,
+            handle: thread::spawn(move || {
+                if edits.is_some() {
+                    Clip::prepare(&job, &src, opts, edits)
+                } else {
+                    Clip::load(&job, &src, opts)
+                }
+            }),
+        });
+    }
+    fn finish(&mut self) {
+        if !self.work.as_ref().is_some_and(|w| w.handle.is_finished()) {
+            return;
+        }
+        let work = self.work.take().unwrap();
+        let result = work
+            .handle
+            .join()
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("Обработка прервана")));
+        if work.token.cancelled() {
+            self.status = "Отменено".into();
+            return;
+        }
+        match result {
+            Ok(mut c) => {
+                if let Some(restore) = work.restore {
+                    Arc::into_inner(restore)
+                        .expect("project loader finished")
+                        .install(self, c);
+                    return;
+                }
+                if c.settings.is_none() {
+                    if work.new_video {
+                        self.document = None;
+                    }
+                    self.source = Some(c.file.clone());
+                    self.editor = None;
+                    self.alternate = None;
+                } else if self
+                    .clip
+                    .as_ref()
+                    .is_some_and(|prev| prev.settings.is_none())
+                {
+                    self.alternate = self.clip.take();
+                }
+                let manual = self.editor.take().is_some();
+                if manual && let Some(src) = &self.alternate {
+                    let mut pos = src.pos;
+                    for e in &c.events {
+                        if e.source_s[1] <= src.pos {
+                            pos += (e.source_s[1] - e.source_s[0]) * e.copies as f64;
+                        }
+                    }
+                    c.pos = (pos - 0.5).max(0.).min(c.duration);
+                }
+                self.status = match c.settings {
+                    None => "Исходник готов. Настройте эффект и нажмите «Создать эффект».".into(),
+                    Some(_) if manual => {
+                        format!("Ручной монтаж   /   Заиканий: {}", c.events.len())
+                    }
+                    Some(_) if c.events.is_empty() => {
+                        "Подходящие фрагменты не найдены. Попробуйте другой алгоритм.".into()
+                    }
+                    Some(s) => format!(
+                        "Вариант {}   /   Заиканий: {}   /   Seed {}",
+                        s.mode,
+                        c.events.len(),
+                        s.seed
+                    ),
+                };
+                self.clip = Some(c);
+            }
+            Err(e) => {
+                self.status = format!("{e:#}");
+            }
+        }
+    }
+    fn controls(&mut self, ui: &mut Ui, x: f32, h: f32) {
+        let s = &mut self.settings;
+        text(ui, x, 110., 20., WHITE, "Заикание");
+        text(ui, x, 153., 14., MUTED, "Алгоритм");
+        for (i, key) in ('A'..='E').enumerate() {
+            if button(
+                ui,
+                rect(x + i as f32 * 54., 171., 46., 34.),
+                &key.to_string(),
+                key == s.mode,
+                true,
+            ) {
+                s.mode = key
+            }
+        }
+        text(
+            ui,
+            x,
+            224.,
+            14.,
+            WHITE,
+            match s.mode {
+                'A' => "Паузы в речи",
+                'B' => "Смена визем",
+                'C' => "Виземы и движение губ",
+                'D' => "Речь, артикуляция и громкость",
+                _ => "Случайные позиции",
+            },
+        );
+        text(ui, x, 264., 14., MUTED, "Интервал поиска");
+        ui.place(
+            rect(x, 281., 258., 28.),
+            egui::Slider::new(&mut s.interval, 2..=12).suffix(" с"),
+        );
+        text(ui, x, 331., 14., MUTED, "Интенсивность / доп. копии");
+        for n in 0..=5 {
+            let name = if n == 0 {
+                "Авто".into()
+            } else {
+                n.to_string()
+            };
+            if button(
+                ui,
+                rect(
+                    x + if n == 0 {
+                        0.
+                    } else {
+                        65. + (n - 1) as f32 * 40.
+                    },
+                    349.,
+                    if n == 0 { 60. } else { 35. },
+                    32.,
+                ),
+                &name,
+                n == s.copies,
+                true,
+            ) {
+                s.copies = n;
+            }
+        }
+        text(ui, x, 409., 14., MUTED, "Длина фрагмента");
+        if button(ui, rect(x, 427., 60., 32.), "Авто", s.millis == 0, true) {
+            s.millis = if s.millis == 0 { 160 } else { 0 }
+        }
+        let mut ms = if s.millis == 0 { 160 } else { s.millis };
+        if ui
+            .place(
+                rect(x + 68., 428., 196., 30.),
+                egui::Slider::new(&mut ms, 80..=250).suffix(" мс"),
+            )
+            .changed()
+        {
+            s.millis = ms
+        }
+        text(ui, x, 488., 15., MUTED, "Seed");
+        ui.place(
+            rect(x + 55., 473., 100., 30.),
+            egui::DragValue::new(&mut s.seed).range(0..=u32::MAX as u64),
+        );
+        if button(ui, rect(x + 164., 473., 98., 30.), "Сбросить", false, true) {
+            *s = Settings::default()
+        }
+        if let Some(w) = &self.work {
+            if button(ui, rect(x, h - 93., 262., 48.), "Отменить", false, true) {
+                w.token.cancel();
+                self.status = "Остановка...".into()
+            }
+        } else if button(
+            ui,
+            rect(x, h - 93., 262., 48.),
+            "Создать эффект",
+            true,
+            self.source.is_some(),
+        ) {
+            self.start(true)
+        }
+    }
+    fn preview(&mut self, ui: &mut Ui, w: f32, h: f32) -> Result<()> {
+        let view = rect(20., 82., w, h - 278.);
+        ui.painter().rect_filled(view, 10, C::BLACK);
+        let Some(c) = self.clip.as_mut() else {
+            ui.painter().text(
+                view.center(),
+                Align2::CENTER_CENTER,
+                if self.work.is_some() {
+                    "Подготовка предпросмотра..."
+                } else {
+                    "Перетащите видео или проект .mhr сюда"
+                },
+                FontId::proportional(18.),
+                MUTED,
+            );
+            return Ok(());
+        };
+        c.tick();
+        let tex = c.frame(ui.ctx())?;
+        let size = tex.size_vec2();
+        let dest = Rect::from_center_size(
+            view.center(),
+            size * (view.width() / size.x).min(view.height() / size.y),
+        );
+        ui.painter().image(
+            tex.id(),
+            dest,
+            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+            WHITE,
+        );
+        let track = rect(20., h - 182., w, 66.);
+        ui.painter().rect_filled(track, 8, PANEL);
+        let peak = c.levels.iter().copied().fold(0.001f32, f32::max);
+        for x in (0..w as usize).step_by(4) {
+            let index = (x as f32 / w * c.levels.len() as f32) as usize;
+            let height = 25. * (c.levels[index] / peak).sqrt() + 1.;
+            ui.painter().rect_filled(
+                rect(
+                    track.left() + x as f32,
+                    track.center().y - height,
+                    2.,
+                    height * 2.,
+                ),
+                1,
+                MUTED,
+            );
+        }
+        if self.editor.is_none() {
+            let sx = |t: f64| track.left() + w * (t / c.duration) as f32;
+            for e in &c.events {
+                let length = (e.source_s[1] - e.source_s[0]) * e.copies as f64;
+                ui.painter().rect_filled(
+                    rect(
+                        sx(e.first_insert_s),
+                        track.top(),
+                        (length / c.duration * w as f64).max(3.) as f32,
+                        track.height(),
+                    ),
+                    2,
+                    LIME.gamma_multiply(0.76),
+                );
+            }
+            ui.painter()
+                .rect_filled(rect(sx(c.pos), track.top(), 2., track.height()), 0, WHITE);
+            let bar = ui.interact(track, ui.id().with("seek"), Sense::click_and_drag());
+            if (bar.clicked() || bar.dragged())
+                && let Some(p) = bar.interact_pointer_pos()
+            {
+                c.seek(((p.x - track.left()) / w) as f64 * c.duration)?
+            }
+        } else if let Some(editor) = &mut self.editor
+            && self.work.is_none()
+        {
+            editor.track(ui, track, c)?;
+            let pos = track.left() + w * (c.pos / c.duration) as f32;
+            ui.painter()
+                .rect_filled(rect(pos, track.top(), 2., track.height()), 0, WHITE);
+        }
+        let y = h - 100.;
+        if button(
+            ui,
+            rect(20., y, 100., 38.),
+            if c.playing() {
+                "Пауза"
+            } else {
+                "Смотреть"
+            },
+            true,
+            true,
+        ) || (ui.is_enabled()
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input(|i| i.key_pressed(egui::Key::Space)))
+        {
+            c.toggle()?
+        }
+        if button(ui, rect(128., y, 98., 38.), "В начало", false, true) {
+            c.seek(0.)?
+        }
+        text(
+            ui,
+            243.,
+            y + 18.,
+            15.,
+            WHITE,
+            format!("{}  /  {}", clock(c.pos), clock(c.duration)),
+        );
+        if let Some(editor) = &mut self.editor {
+            if self.work.is_none() {
+                editor.selection.transport(ui, w, y);
+            }
+            return Ok(());
+        }
+        let original = c.settings.is_none();
+        if button(
+            ui,
+            rect(w - 102., y, 122., 38.),
+            if original {
+                "Исходник"
+            } else {
+                "К исходнику"
+            },
+            false,
+            !original && self.work.is_none(),
+        ) {
+            self.start(false)
+        }
+        Ok(())
+    }
+}
+
+impl eframe::App for Studio {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        self.draw(ui)
+    }
+}
+impl Studio {
+    fn draw(&mut self, ui: &mut Ui) {
+        self.finish();
+        let size = ui.available_size();
+        let (w, h) = (size.x, size.y);
+        let idle = self.work.is_none() && self.editor.is_none();
+        ui.painter().rect_filled(ui.max_rect(), 0, BG);
+        for i in 0..3 {
+            ui.painter()
+                .rect_filled(rect(20. + i as f32 * 8., 26., 5., 23.), 1, LIME);
+        }
+        text(ui, 54., 27., 21., WHITE, "MaxHeadRoomEffect");
+        text(ui, 54., 53., 14., LIME, "luna-park discoteque");
+        self.project_bar(ui, w);
+        if self.pending.is_some() {
+            ui.disable();
+        }
+        let available = self
+            .clip
+            .as_ref()
+            .is_some_and(|c| c.settings.is_none() || self.alternate.is_some());
+        if button(
+            ui,
+            rect(w - 433., 18., 104., 40.),
+            "Монтаж",
+            self.editor.is_some(),
+            available && idle && self.work.is_none(),
+        ) {
+            self.begin_edit();
+        }
+        let ready = self.clip.as_ref().and_then(|c| c.settings);
+        let stale = ready.is_some_and(|s| s != self.settings);
+        if button(
+            ui,
+            rect(w - 166., 18., 146., 40.),
+            "Экспорт MP4",
+            true,
+            ready.is_some() && !stale && self.work.is_none() && self.editor.is_none(),
+        ) && let Some(c) = &self.clip
+            && let Some(file) = rfd::FileDialog::new()
+                .set_file_name("stutter.mp4")
+                .add_filter("MP4", &["mp4"])
+                .save_file()
+        {
+            self.status = match c.save(&file) {
+                Ok(()) => format!("Сохранено: {}", file.display()),
+                Err(e) => format!("{e:#}"),
+            };
+        }
+        ui.painter()
+            .rect_filled(rect(w - 320., 82., 300., h - 108.), 12, PANEL);
+        if self.editor.is_some() && self.work.is_some() {
+            text(ui, w - 301., 120., 18., WHITE, "Сборка видео...");
+            if button(
+                ui,
+                rect(w - 301., h - 93., 262., 48.),
+                "Отменить",
+                false,
+                true,
+            ) && let Some(work) = &self.work
+            {
+                work.token.cancel();
+            }
+        } else if let (Some(editor), Some(c)) = (&mut self.editor, &mut self.clip) {
+            match editor.panel(ui, w - 301., h, c) {
+                edit::Action::Apply => self.start(true),
+                edit::Action::Discard => self.discard(),
+                edit::Action::Wait => {}
+            }
+        } else {
+            self.controls(ui, w - 301., h);
+        }
+        if let Err(e) = self.preview(ui, w - 358., h) {
+            self.status = format!("{e:#}")
+        }
+        let tip;
+        let status = if stale && idle {
+            tip = format!(
+                "{}  /  Настройки изменились. Создайте эффект заново.",
+                self.status
+            );
+            &tip
+        } else {
+            &self.status
+        };
+        let line = status.lines().next().unwrap_or("");
+        ui.painter()
+            .with_clip_rect(rect(20., h - 48., w - 360., 40.))
+            .text(
+                pos2(20., h - 29.),
+                Align2::LEFT_CENTER,
+                line,
+                FontId::proportional(14.),
+                MUTED,
+            );
+        ui.interact(
+            rect(20., h - 48., w - 360., 40.),
+            ui.id().with("status"),
+            Sense::hover(),
+        )
+        .on_hover_text(status);
+        if self.work.is_some() || self.clip.as_ref().is_some_and(Clip::playing) {
+            ui.ctx().request_repaint_after(Duration::from_millis(12));
+        }
+    }
+}
+fn main() -> eframe::Result {
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(concat!("MaxHeadRoomEffect v", env!("CARGO_PKG_VERSION")))
+            .with_inner_size([1160., 740.])
+            .with_min_inner_size([930., 630.])
+            .with_drag_and_drop(true),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "MaxHeadRoomEffect",
+        opts,
+        Box::new(|cc| {
+            cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            let mut app = Studio::default();
+            app.recent = recent::Recent::load();
+            if let Some(p) = std::env::args_os().nth(1) {
+                app.open(p.into())
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}

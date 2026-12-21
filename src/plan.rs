@@ -66,23 +66,83 @@ fn random(seed: &mut u64) -> u64 {
     *seed >> 16
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
+pub struct Settings {
+    pub mode: char,
+    pub interval: u32,
+    pub copies: usize,
+    pub millis: u32,
+    pub seed: u64,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            mode: 'D',
+            interval: 4,
+            copies: 0,
+            millis: 0,
+            seed: 42,
+        }
+    }
+}
+impl Settings {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            ('A'..='E').contains(&self.mode)
+                && (2..=12).contains(&self.interval)
+                && self.copies <= 5
+                && (self.millis == 0 || (80..=250).contains(&self.millis)),
+            "Настройки: A-E, интервал 2-12 с, копии 1-5, длина 80-250 мс (0 для авто)"
+        );
+        Ok(())
+    }
+}
+
 // One candidate per time slot, with a guard band on each side.
-pub fn plan(s: &Signals, t: &[f64], mode: char, mut seed: u64) -> Vec<Event> {
-    let duration = *t.last().unwrap();
-    let slots = ((duration / 4.).round() as usize).max(1);
+pub fn plan(s: &Signals, t: &[f64], settings: Settings) -> Vec<Event> {
+    plan_between(s, t, settings, 0, t.len() - 1)
+}
+
+// Keep absolute source timestamps for model lookups, even for a short selection.
+pub(super) fn plan_between(
+    s: &Signals,
+    t: &[f64],
+    settings: Settings,
+    first: usize,
+    last: usize,
+) -> Vec<Event> {
+    let Settings { mode, mut seed, .. } = settings;
+    let origin = t[first];
+    let duration = t[last] - origin;
+    let slots = ((duration / settings.interval as f64).round() as usize).max(1);
     let mut offset = 0.;
     let mut events = vec![];
     for slot in 0..slots {
         let target = 0.12 + 0.02 * ((random(&mut seed) * 6) >> 48) as f64;
         let copies = 2 + (random(&mut seed) >> 47) as usize;
+        let copies = if settings.copies == 0 {
+            copies
+        } else {
+            settings.copies
+        };
+        let target = if settings.millis == 0 {
+            target
+        } else {
+            settings.millis as f64 / 1000.
+        };
         let guard = if slots == 1 { 0. } else { 0.5 };
-        let left = duration * slot as f64 / slots as f64 + guard;
-        let right = duration * (slot + 1) as f64 / slots as f64
-            - if slot + 1 == slots { 0. } else { guard };
+        let left = origin + duration * slot as f64 / slots as f64 + guard;
+        let right = if slot + 1 == slots {
+            t[last]
+        } else {
+            origin + duration * (slot + 1) as f64 / slots as f64 - guard
+        };
         let mut rng = random(&mut seed);
         let best = t
             .iter()
             .enumerate()
+            .take(last + 1)
+            .skip(first + 1)
             .filter_map(|(end, &b)| {
                 if b < left + 0.08 || b > right {
                     return None;
@@ -93,8 +153,19 @@ pub fn plan(s: &Signals, t: &[f64], mode: char, mut seed: u64) -> Vec<Event> {
                 } else {
                     k
                 };
+                // Round manual targets to the nearest allowed frame boundary.
+                let start = if settings.millis == 0 {
+                    start
+                } else {
+                    let earliest = t.partition_point(|&x| x < b - 0.250001);
+                    let latest = t.partition_point(|&x| x <= b - 0.079999).saturating_sub(1);
+                    if earliest > latest {
+                        return None;
+                    }
+                    start.clamp(earliest, latest)
+                };
                 let a = t[start];
-                if a < left || !(0.08..=0.25).contains(&(b - a)) {
+                if a < left || !(0.079999..=0.250001).contains(&(b - a)) {
                     return None;
                 }
                 let jitter = random(&mut rng) as f32 / (1u64 << 48) as f32;
@@ -122,4 +193,33 @@ pub fn plan(s: &Signals, t: &[f64], mode: char, mut seed: u64) -> Vec<Event> {
         }
     }
     events
+}
+#[test]
+fn manual_settings_respect_frame_boundaries() {
+    let s = Signals {
+        vad: vec![],
+        poses: vec![],
+        curves: vec![],
+        rms: vec![],
+    };
+    let t: Vec<_> = (0..300).map(|i| i as f64 / 30.).collect();
+    let mut opts = Settings {
+        mode: 'E',
+        copies: 5,
+        millis: 160,
+        interval: 2,
+        seed: 71,
+    };
+    for (ms, frames) in [(80, 3), (160, 5), (250, 7)] {
+        opts.millis = ms;
+        let events = plan(&s, &t, opts);
+        assert_eq!(events.len(), 5);
+        assert!(
+            events
+                .iter()
+                .all(|e| e.end - e.start == frames && e.copies == 5)
+        );
+    }
+    opts.interval = 0;
+    assert!(opts.validate().is_err());
 }

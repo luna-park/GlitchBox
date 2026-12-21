@@ -19,3 +19,4 @@ __pycache__/
 !/tasks/stutter-prototype/
 /tasks/stutter-prototype/*
 !/tasks/stutter-prototype/sync.py
+*.mhr

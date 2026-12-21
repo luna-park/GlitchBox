@@ -1,0 +1,189 @@
+﻿<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>MaxHeadRoomEffect • Сравнение</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--lime:#caf954;--line:#343638;--quiet:#aaafb4}
+body{margin:0;background:#111214;color:#f3f4f4;font:15px "Segoe UI",sans-serif}
+main{width:min(1240px,95vw);margin:auto;padding-bottom:24px}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding:20px 0}
+h1{font-size:20px;letter-spacing:-.6px;margin:0}
+.logo{display:inline-block;width:25px;height:18px;background:repeating-linear-gradient(90deg,var(--lime) 0 5px,transparent 5px 8px);transform:skew(-15deg);vertical-align:middle;margin-right:10px}
+button,a{background:#242629;color:inherit;font:inherit;cursor:pointer;border:1px solid var(--line);border-radius:8px;padding:10px 14px;text-decoration:none}
+button:hover,a:hover{border-color:var(--lime)}
+:focus-visible{outline:2px solid white;outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true],a{color:#141615;background:var(--lime);font-weight:600}
+small,time,output{font:13px Consolas,monospace;color:var(--quiet)}
+nav{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:14px}
+nav button{text-align:left}
+b{font:700 16px Consolas,monospace;margin-right:12px}
+section{display:grid;grid-template-columns:minmax(0,1fr) 284px;gap:14px}
+video,aside,article{background:#1b1d20;border:1px solid var(--line);border-radius:12px}
+video{display:block;width:100%;height:clamp(280px,54vh,630px);background:black}
+aside{display:flex;flex-direction:column;height:clamp(280px,54vh,630px);padding:16px;gap:14px}
+h2{font-size:16px;margin:0}
+#events{overflow:auto;scrollbar-width:thin}
+#events button{width:100%;background:transparent;display:flex;align-items:center;justify-content:space-between;border:0;border-radius:6px;padding:11px 8px;font-size:14px}
+#events button:hover,#events button.current{background:#32363a}
+#events button.current time{color:var(--lime)}
+article{margin:14px 0;padding:14px 18px}
+canvas{display:block;width:100%;height:72px;cursor:pointer;margin-top:8px}
+footer{flex-wrap:wrap}
+#error{color:#ffab87}
+@media(max-width:850px){section{grid-template-columns:1fr}aside{height:210px}nav button{font-size:12px;padding:6px}b{display:block}header{flex-wrap:wrap}video{height:42vh}}
+</style>
+<main>
+<header><h1><span class="logo"></span>MaxHeadRoomEffect</h1><small id="meta"></small><a id="save" download>Сохранить MP4 ↓</a></header>
+<nav aria-label="Алгоритм"></nav>
+<section>
+<video controls playsinline preload="auto"></video>
+<aside><div class="row"><h2>Заикания</h2><output id="count"></output></div>
+<div id="events"></div>
+<button id="loop" aria-pressed="false">↻ Цикл фрагмента</button></aside>
+</section>
+<div id="error" role="alert"></div>
+<article><div class="row"><strong id="label"></strong><output id="clock"></output></div>
+<canvas aria-label="Позиция в готовом видео"></canvas></article>
+<footer><div class="row"><button id="prev">← Назад</button><button id="next">Далее →</button></div>
+<small>A-E · сменить вариант &nbsp; / &nbsp; Пробел · пауза</small></footer>
+</main>
+<script type="application/json" id="data">__PLAN__</script>
+<script>
+'use strict';
+const $=q=>document.querySelector(q);
+const plan=JSON.parse($('#data').textContent);
+const names={A:'Паузы',B:'Виземы',C:'Движение губ',D:'Комбинация',E:'Случайно'};
+const video=$('video'),canvas=$('canvas'),ctx=canvas.getContext('2d');
+const width=e=>e.source_s[1]-e.source_s[0];
+const extra=e=>width(e)*e.copies;
+const end=e=>e.first_insert_s+extra(e);
+const fmt=t=>Math.floor(t/60)+':'+(t%60).toFixed(2).padStart(5,'0');
+let mode,events=[],selected=-1,looping=false,duration=0,grid=[];
+function sourceAt(list,t){
+ let shift=0;
+ for(const e of list){
+  if(t<e.first_insert_s) break;
+  if(t<end(e)) return e.source_s[0]+(t-e.first_insert_s)%width(e);
+  shift+=extra(e);
+ }
+ return t-shift;
+}
+function outputAt(list,s){
+ return s+list.reduce((sum,e)=>sum+(e.source_s[1]<=s?extra(e):0),0);
+}
+function play(){
+ video.play().catch(e=>{if(e.name!=='AbortError') $('#error').textContent=e.message});
+}
+function setLoop(on){
+ looping=on;
+ $('#loop').setAttribute('aria-pressed',String(on));
+}
+function highlight(i){
+ selected=i;
+ Array.from($('#events').children).forEach((b,j)=>b.classList.toggle('current',j===i));
+ const row=$('#events').children[i];
+ if(row) row.scrollIntoView({block:'nearest'});
+}
+function bounds(e){
+ return [Math.max(0,e.first_insert_s-width(e)-0.65),Math.min(duration,end(e)+0.65)];
+}
+function jump(i){
+ if(!events.length)return;
+ highlight((i+events.length)%events.length);
+ video.currentTime=bounds(events[selected])[0];
+ play();
+}
+function choose(key){
+ if(key===mode)return;
+ const resume=!video.paused,s=sourceAt(events,video.currentTime);
+ setLoop(false);
+ mode=key;
+ events=plan.variants[key];
+ duration=plan.duration+events.reduce((a,e)=>a+extra(e),0);
+ $('#error').textContent='';
+ $('#save').href=key+'.mp4';
+ $('#save').download='MaxHeadRoom-'+key+'.mp4';
+ $('#label').textContent=key+' / '+names[key];
+ $('#count').textContent=events.length;
+ for(const button of $('nav').children)button.setAttribute('aria-pressed',String(button.dataset.mode===key));
+ $('#events').replaceChildren();
+ if(!events.length)$('#events').textContent='Нет подходящих фрагментов';
+ for(const id of ['#prev','#next','#loop'])$(id).disabled=!events.length;
+ events.forEach((e,i)=>{
+  const button=document.createElement('button');
+  button.innerHTML='<time>'+fmt(e.first_insert_s)+'</time><span>'+Math.round(width(e)*1000)+' мс</span><strong>×'+e.copies+'</strong>';
+  button.title='Дополнительных копий: '+e.copies;
+  button.onclick=()=>jump(i);
+  $('#events').append(button);
+ });
+ const target=outputAt(events,s);
+ highlight(events.findIndex(e=>end(e)>=target));
+ video.src=key+'.mp4';
+ video.currentTime=Math.max(0,target);
+ if(resume)play();
+ resize();
+}
+function resize(){
+ canvas.width=Math.round(canvas.clientWidth*devicePixelRatio);
+ canvas.height=Math.round(canvas.clientHeight*devicePixelRatio);
+ grid=[];
+ const rms=plan.rms_20ms||[];
+ const peak=rms.reduce((m,x)=>Math.max(m,x),0.001);
+ for(let x=0;x<canvas.width;x+=4*devicePixelRatio){
+  const pos=sourceAt(events,x*duration/canvas.width);
+  grid.push([x,Math.sqrt((rms[Math.floor(pos*50)]||0)/peak)]);
+ }
+}
+function draw(){
+ const t=video.currentTime,w=canvas.width,h=canvas.height;
+ const e=events[selected];
+ if(looping&&e&&!video.paused&&t>=bounds(e)[1])video.currentTime=bounds(e)[0];
+ $('#clock').textContent=fmt(t)+' / '+fmt(duration);
+ ctx.clearRect(0,0,w,h);
+ ctx.fillStyle='#81878e';
+ for(const [x,v] of grid)ctx.fillRect(x,h*(1-v)/2,2*devicePixelRatio,Math.max(2,v*h));
+ events.forEach((item,i)=>{
+  ctx.fillStyle=i===selected?'#caf954cc':'#caf95466';
+  ctx.fillRect(item.first_insert_s*w/duration,0,extra(item)*w/duration,h);
+ });
+ ctx.fillStyle='white';
+ ctx.fillRect(t*w/duration,0,2*devicePixelRatio,h);
+ requestAnimationFrame(draw);
+}
+for(const [key,name] of Object.entries(names)){
+ const button=document.createElement('button');
+ button.dataset.mode=key;
+ button.innerHTML='<b>'+key+'</b>'+name;
+ button.onclick=()=>choose(key);
+ $('nav').append(button);
+}
+canvas.onclick=e=>{
+ setLoop(false);
+ video.currentTime=e.offsetX*duration/canvas.clientWidth;
+ highlight(events.findIndex(item=>end(item)>=video.currentTime));
+};
+$('#prev').onclick=()=>jump(selected<0?events.length-1:selected-1);
+$('#next').onclick=()=>jump(selected+1);
+$('#loop').onclick=()=>{
+ setLoop(!looping);
+ if(looping)jump(Math.max(0,selected));
+};
+video.onended=()=>{if(looping)jump(selected)};
+video.onerror=()=>$('#error').textContent='Не удалось открыть '+mode+'.mp4. Проверьте файл и поддержку H.264/AAC.';
+window.onkeydown=e=>{
+ if(e.ctrlKey||e.altKey||e.metaKey||e.repeat)return;
+ const key=e.key.toUpperCase();
+ if(Object.hasOwn(names,key))choose(key);
+ if(e.code==='Space'&&e.target===document.body){e.preventDefault();video.paused?play():video.pause()}
+};
+$('#meta').textContent='SEED '+plan.seed+'   /   '+fmt(plan.duration);
+window.onresize=resize;
+choose('D');
+draw();
+</script>
+</html>
