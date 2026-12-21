@@ -1,0 +1,23 @@
+GlitchBox for Windows x64 - third-party components
+
+Cartoon Lip Sync, luna-park discoteque, revision 66ae85e (CartoonLipSync.txt)
+https://github.com/luna-park/Cartoon-Lip-Sync/tree/66ae85e
+The MIT notice covers the adapted material. GlitchBox has no separate public license yet.
+
+LipSync 2D offline FP32 ONNX, Lumonopolis. Unmodified. Apache-2.0.txt
+https://huggingface.co/Lumonopolis/lipsync-2d/tree/ab2160dd6fbb0886c6adee1d1fae6ef0d524ca8f
+Silero VAD 6.3, Silero Team. Unmodified ONNX sequence, 16 kHz. Silero-VAD.txt
+https://github.com/snakers4/silero-vad/tree/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01
+
+Microsoft ONNX Runtime 1.24.2 - ONNX-Runtime.txt and ONNX-ThirdPartyNotices.txt
+Microsoft DirectML 1.15.4 - DirectML-LICENSE.txt and DirectML-ThirdPartyNotices.txt
+Microsoft Visual C++ x64 app-local runtime - see versions in manifest.json
+https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files
+
+FFmpeg and FFprobe Windows static binaries by Gyan. FFmpeg.txt and FFmpeg-build.txt
+https://www.gyan.dev/ffmpeg/builds/
+This local archive does not contain the corresponding sources of these binaries.
+Review source delivery and third-party terms before any external distribution.
+
+Rust dependencies and font notices - Rust.txt, rust/ and license-coverage.json.
+See ../manifest.json for versions, source revision and SHA-256 checksums.

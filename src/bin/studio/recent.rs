@@ -57,6 +57,10 @@ fn migrate(dir: &Path, source: &Path, target: &Path) -> Result<()> {
 }
 impl Recent {
     pub fn load() -> Self {
+        if cfg!(feature = "portable") {
+            return glitchbox::beside_exe("data/recent.json")
+                .map_or_else(|_| Self::default(), Self::read);
+        }
         let dir = std::env::var_os("LOCALAPPDATA")
             .or_else(|| std::env::var_os("XDG_STATE_HOME"))
             .map(PathBuf::from)

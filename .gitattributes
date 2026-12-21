@@ -1,0 +1,2 @@
+# Preserve third-party license bytes verified against their recorded digests.
+licenses/** -text whitespace=-trailing-space

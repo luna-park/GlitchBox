@@ -4,7 +4,6 @@ use glitchbox::{Event, Job, Settings, Unit, generate};
 use rodio::{OutputStream, OutputStreamBuilder, Sink, buffer::SamplesBuffer};
 use std::{
     path::{Path, PathBuf},
-    process::Command,
     time::Duration,
 };
 use tempfile::TempDir;
@@ -84,7 +83,7 @@ impl Clip {
         let sound = glitchbox::audio(delta, *times.last().unwrap());
         let raw = job
             .ffmpeg(
-                Command::new("ffmpeg")
+                glitchbox::media_tool("ffmpeg")?
                     .args(["-v", "error", "-i"])
                     .arg(&file)
                     .args([
@@ -110,7 +109,7 @@ impl Clip {
             .collect();
         let filter = "scale=768:432:force_original_aspect_ratio=decrease:force_divisible_by=2";
         let frames = job.ffmpeg(
-            Command::new("ffmpeg")
+            glitchbox::media_tool("ffmpeg")?
                 .args(["-v", "error", "-i"])
                 .arg(&file)
                 .args([

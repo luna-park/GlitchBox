@@ -14,9 +14,30 @@ pub use plan::{Event, Mix, Settings};
 use serde_json::{Value, json};
 use std::{env, fs, path::Path, process::Command};
 
+pub fn beside_exe(name: &str) -> Result<std::path::PathBuf> {
+    Ok(env::current_exe()?
+        .parent()
+        .context("Нет папки приложения")?
+        .join(name))
+}
+
+pub fn media_tool(name: &str) -> Result<Command> {
+    if cfg!(feature = "portable") {
+        let path = beside_exe(&format!("{name}.exe"))?;
+        ensure!(
+            path.is_file(),
+            "Нет файла {}. Распакуйте архив целиком.",
+            path.display()
+        );
+        Ok(Command::new(path))
+    } else {
+        Ok(Command::new(name))
+    }
+}
+
 pub fn timeline(job: &Job, input: &str) -> Result<(Vec<f64>, f64)> {
     job.step("Чтение параметров видео");
-    let data = job.run(Command::new("ffprobe").args([
+    let data = job.run(media_tool("ffprobe")?.args([
         "-v",
         "error",
         "-show_entries",
@@ -42,7 +63,7 @@ pub fn timeline(job: &Job, input: &str) -> Result<(Vec<f64>, f64)> {
         .and_then(|n| n.parse().ok())
         .unwrap_or_default();
     let data = job.probe(
-        Command::new("ffprobe").args([
+        media_tool("ffprobe")?.args([
             "-v",
             "error",
             "-select_streams",
@@ -187,7 +208,7 @@ fn render(
         .any(|e| e.effect == Effect::Freeze && e.freeze.audio)
     {
         let bytes = job.ffmpeg(
-            Command::new("ffmpeg").args([
+            media_tool("ffmpeg")?.args([
                 "-v", "error", "-i", input, "-map", "0:a:0", "-af", sound, "-ac", "1", "-ar",
                 "48000", "-f", "f32le", "-",
             ]),
@@ -268,7 +289,7 @@ fn render(
     fs::write(&script, graph)?;
     let output_duration = t[t.len() - 1] + events.iter().map(Event::added_seconds).sum::<f64>();
     let result = job.ffmpeg(
-        Command::new("ffmpeg")
+        media_tool("ffmpeg")?
             .args([
                 "-v",
                 "error",
@@ -306,7 +327,7 @@ fn render(
 
 fn analyze(job: &Job, input: &str, sound: &str, duration: f64) -> Result<model::Signals> {
     let raw = job.ffmpeg(
-        Command::new("ffmpeg").args([
+        media_tool("ffmpeg")?.args([
             "-v", "error", "-i", input, "-map", "0:a:0", "-af", sound, "-ac", "1", "-ar", "16000",
             "-f", "f32le", "-",
         ]),
@@ -321,17 +342,21 @@ fn analyze(job: &Job, input: &str, sound: &str, duration: f64) -> Result<model::
         .map(|&x| f32::from_le_bytes(x))
         .collect();
     samples.resize(samples.len().max(8000), 0.);
-    let models = env::var_os("GLITCHBOX_MODELS")
-        .or_else(|| env::var_os("HEADROOM_MODELS"))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            let beside = env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.join("models")));
-            beside
-                .filter(|d| d.is_dir())
-                .unwrap_or_else(|| "../CartoonLipSync/models".into())
-        });
+    let models = if cfg!(feature = "portable") {
+        beside_exe("models")?
+    } else {
+        env::var_os("GLITCHBOX_MODELS")
+            .or_else(|| env::var_os("HEADROOM_MODELS"))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                let beside = env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.join("models")));
+                beside
+                    .filter(|d| d.is_dir())
+                    .unwrap_or_else(|| "../CartoonLipSync/models".into())
+            })
+    };
     let signals = model::analyze(job, &samples, &models)
         .with_context(|| format!("Модели {}", models.display()))?;
 

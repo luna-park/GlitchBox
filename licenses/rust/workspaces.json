@@ -1,0 +1,98 @@
+{
+  "a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969": {
+    "repo": "AccessKit/accesskit",
+    "packages": [
+      "accesskit-0.24.1"
+    ],
+    "files": [
+      {
+        "name": "accesskit/LICENSE-MIT",
+        "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      },
+      {
+        "name": "accesskit/LICENSE.chromium",
+        "sha256": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308"
+      }
+    ]
+  },
+  "a71229f8eab05000491982a0e6b4b3e66b3e0c6c": {
+    "repo": "DoumanAsh/clipboard-win",
+    "packages": [
+      "clipboard-win-5.5.0"
+    ],
+    "files": [
+      {
+        "name": "clipboard-win/LICENSE",
+        "sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566"
+      }
+    ]
+  },
+  "97c3bb9b2363c0b46ac1633858bf1054fd02a980": {
+    "repo": "rustaudio/sample",
+    "packages": [
+      "dasp_sample-0.11.0"
+    ],
+    "files": [
+      {
+        "name": "sample/LICENSE-MIT",
+        "sha256": "b1d6df41ed3aa96806e74c729444d7c121d90e6660a6aed01d298e03fde475a0"
+      }
+    ]
+  },
+  "49682f8baa058bf49e011035cfbd6e825f88a5ef": {
+    "repo": "emilk/egui",
+    "packages": [
+      "ecolor-0.36.2",
+      "eframe-0.36.2",
+      "egui-0.36.2",
+      "egui-wgpu-0.36.2",
+      "egui-winit-0.36.2",
+      "egui_glow-0.36.2",
+      "emath-0.36.2",
+      "epaint-0.36.2",
+      "epaint_default_fonts-0.36.2"
+    ],
+    "files": [
+      {
+        "name": "egui/LICENSE-MIT",
+        "sha256": "95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c"
+      }
+    ]
+  },
+  "ea503e8d5fb6d73c6030e6191ce738cd3bf3433e": {
+    "repo": "brendanzab/gl-rs",
+    "packages": [
+      "gl_generator-0.14.0"
+    ],
+    "files": [
+      {
+        "name": "gl-rs/LICENSE",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      }
+    ]
+  },
+  "f150967b1c44ae888e6676f93f639ebc82771bdc": {
+    "repo": "brendanzab/gl-rs",
+    "packages": [
+      "khronos_api-3.1.0"
+    ],
+    "files": [
+      {
+        "name": "gl-rs/LICENSE",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      }
+    ]
+  },
+  "8271551172eb6fa4cba47369aedd93790c623df9": {
+    "repo": "aclysma/profiling",
+    "packages": [
+      "profiling-1.0.18"
+    ],
+    "files": [
+      {
+        "name": "profiling/LICENSE-MIT",
+        "sha256": "c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333"
+      }
+    ]
+  }
+}

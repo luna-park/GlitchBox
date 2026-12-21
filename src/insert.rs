@@ -2,7 +2,7 @@
 use crate::{Effect, Job, Settings, manual::Block, model::Signals, plan::random};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{ops::Range, process::Command};
+use std::ops::Range;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -130,7 +130,7 @@ impl Insert {
 const PIXELS: usize = 32 * 18;
 pub(crate) fn thumbnails(job: &Job, input: &str, frames: usize) -> Result<Vec<u8>> {
     let data = job.ffmpeg(
-        Command::new("ffmpeg").args([
+        crate::media_tool("ffmpeg")?.args([
             "-v",
             "error",
             "-i",
