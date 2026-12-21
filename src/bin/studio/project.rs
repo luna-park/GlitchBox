@@ -195,6 +195,7 @@ impl Restore {
             "Проект открыт.".into()
         };
         app.clip = Some(clip);
+        app.last_export = app.recent.export_name(&self.doc.path);
         app.document = Some(self.doc);
         app.remember_project();
     }
@@ -278,6 +279,7 @@ impl Studio {
             staged.persist_noclobber(&path)?;
         }
         self.status = format!("Проект сохранён: {}", path.display());
+        let old = self.document.take().map(|d| d.path);
         self.document = Some(Document {
             path,
             contents,
@@ -285,6 +287,7 @@ impl Studio {
             blocks: project.blocks.unwrap_or_default(),
             relocated: false,
         });
+        self.on_project_saved(old.as_deref());
         self.remember_project();
         Ok(())
     }
@@ -434,4 +437,32 @@ mod tests {
                 .contains("отличается")
         );
     }
+}
+#[test]
+fn export_name_follows_the_project_path() {
+    use super::recent;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("recent.json");
+    let a = dir.path().join("A/Монтаж 1.2.mhr");
+    let b = dir.path().join("B/Монтаж 1.2.mhr");
+    let mut app = Studio::default();
+    app.source = Some(dir.path().join("Видео.mov"));
+    app.recent = recent::Recent::read(file.clone());
+    assert_eq!(app.suggested_export_name(), "Видео.mp4");
+    app.remember_export(&dir.path().join("Видео.mp4"));
+    app.document = Some(Document {
+        path: a.clone(),
+        contents: vec![],
+        settings: app.settings,
+        blocks: vec![],
+        relocated: false,
+    });
+    app.on_project_saved(None);
+    assert_eq!(app.suggested_export_name(), "Монтаж 1.2.mp4");
+    app.remember_export(&dir.path().join("Клип.финал.mp4"));
+    app.on_project_saved(Some(&a));
+    assert_eq!(app.suggested_export_name(), "Клип.финал.mp4");
+    let recent = super::recent::Recent::read(file);
+    assert_eq!(recent.export_name(&a).as_deref(), Some("Клип.финал"));
+    assert_eq!(recent.export_name(&b), None);
 }

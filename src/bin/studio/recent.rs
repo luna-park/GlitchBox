@@ -2,6 +2,7 @@
 use super::{Studio, Ui, egui, project::is_project};
 use anyhow::Result;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -18,6 +19,23 @@ pub(super) fn same(a: &Path, b: &Path) -> bool {
     a == b
         || (cfg!(windows)
             && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase())
+}
+
+fn project_key(path: &Path) -> Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    Ok(if cfg!(windows) {
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    } else {
+        path
+    })
+}
+
+fn read_names(path: &Path) -> Result<BTreeMap<PathBuf, String>> {
+    match fs::read(path) {
+        Ok(data) => Ok(serde_json::from_slice(&data)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
@@ -68,6 +86,35 @@ impl Recent {
         Ok(())
     }
 
+    fn export_file(&self) -> Option<PathBuf> {
+        self.file
+            .as_ref()
+            .map(|p| p.with_file_name("export-names.json"))
+    }
+
+    pub(super) fn export_name(&self, project: &Path) -> Option<String> {
+        let file = self.export_file()?;
+        let key = project_key(project).ok()?;
+        let mut names = read_names(&file).ok()?;
+        names
+            .remove(&key)
+            .filter(|name| Path::new(name).file_name() == Some(name.as_ref()))
+    }
+
+    pub(super) fn store_export_name(&self, project: &Path, name: Option<&str>) -> Result<()> {
+        let Some(file) = self.export_file() else {
+            return Ok(());
+        };
+        let key = project_key(project)?;
+        let mut names = read_names(&file)?;
+        if let Some(name) = name {
+            names.insert(key, name.to_owned());
+        } else if names.remove(&key).is_none() {
+            return Ok(());
+        }
+        write_json(&file, &names)
+    }
+
     pub(super) fn remember(&mut self, path: &Path) -> Result<()> {
         let path = std::path::absolute(path)?;
         if !is_project(&path) {
@@ -85,6 +132,41 @@ impl Recent {
 }
 
 impl Studio {
+    pub(super) fn suggested_export_name(&self) -> String {
+        let stem = self
+            .last_export
+            .as_deref()
+            .or_else(|| self.document.as_ref()?.path.file_stem()?.to_str())
+            .or_else(|| self.source.as_ref()?.file_stem()?.to_str())
+            .unwrap_or("Untitled");
+        format!("{stem}.mp4")
+    }
+    pub(super) fn remember_export(&mut self, path: &Path) {
+        self.last_export = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+        self.persist_export_name();
+    }
+    pub(super) fn on_project_saved(&mut self, old: Option<&Path>) {
+        let Some(doc) = &self.document else { return };
+        if old.is_some_and(|path| same(path, &doc.path)) {
+            return;
+        }
+        let video = self.source.as_ref().and_then(|p| p.file_stem()?.to_str());
+        if old.is_some() || self.last_export.as_deref() == video {
+            self.last_export = None
+        }
+        self.persist_export_name();
+    }
+    fn persist_export_name(&mut self) {
+        if let Some(doc) = &self.document
+            && let Err(e) = self
+                .recent
+                .store_export_name(&doc.path, self.last_export.as_deref())
+        {
+            self.status
+                .push_str(&format!(". Не удалось запомнить имя экспорта: {e}"));
+        }
+    }
+
     pub(super) fn remember_project(&mut self) {
         if let Some(path) = self.document.as_ref().map(|d| &d.path)
             && let Err(e) = self.recent.remember(path)

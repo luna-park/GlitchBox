@@ -82,6 +82,7 @@ struct Studio {
     pending: Option<menu::Action>,
     closing: bool,
     document: Option<project::Document>,
+    last_export: Option<String>,
     source: Option<PathBuf>,
     clip: Option<Clip>,
     // Outside edit mode this holds the source. In edit mode it holds the previous render.
@@ -106,6 +107,7 @@ impl Default for Studio {
             pending: None,
             closing: false,
             document: None,
+            last_export: None,
             source: None,
             clip: None,
             alternate: None,
@@ -237,7 +239,10 @@ impl Studio {
             return;
         }
         match result {
-            Ok(Done::Exported(path)) => self.status = format!("Сохранено: {}", path.display()),
+            Ok(Done::Exported(path)) => {
+                self.status = format!("Сохранено: {}", path.display());
+                self.remember_export(&path);
+            }
             Ok(Done::Loaded(c)) => {
                 let mut c = *c;
                 if let Some(restore) = work.restore {
@@ -249,6 +254,7 @@ impl Studio {
                 if c.settings.is_none() {
                     if work.new_video {
                         self.document = None;
+                        self.last_export = None;
                     }
                     self.source = Some(c.file.clone());
                     self.editor = None;
@@ -630,7 +636,7 @@ impl Studio {
             true,
             ready.is_some() && !stale && self.work.is_none() && self.editor.is_none(),
         ) && let Some(file) = rfd::FileDialog::new()
-            .set_file_name("stutter.mp4")
+            .set_file_name(self.suggested_export_name())
             .add_filter("MP4", &["mp4"])
             .save_file()
         {

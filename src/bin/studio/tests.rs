@@ -92,7 +92,14 @@ fn render_and_save() {
     let event = &c.events[0];
     let src_time = event.source_s[0] + 0.01;
     c.pos = event.first_insert_s + 0.01;
-    let copy = folder.path().join("background.mp4");
+    let history = folder.path().join("recent.json");
+    app.recent = recent::Recent::read(history.clone());
+    let source_name = PathBuf::from(&path).with_extension("mp4");
+    assert_eq!(
+        app.suggested_export_name(),
+        source_name.file_name().unwrap().to_string_lossy()
+    );
+    let copy = folder.path().join("Версия 2.финал.mp4");
     app.export(copy.clone());
     wait(&mut app);
     assert_eq!(
@@ -102,11 +109,28 @@ fn render_and_save() {
     assert!(app.status.contains("Сохранено"));
     let path_auto = folder.path().join("auto.mhr");
     app.save_project(&path_auto, false).unwrap();
+    assert_eq!(app.suggested_export_name(), "Версия 2.финал.mp4");
+    let second = folder.path().join("Другой.монтаж 3.mhr");
+    app.save_project(&second, false).unwrap();
+    assert_eq!(app.suggested_export_name(), "Другой.монтаж 3.mp4");
+    app.export(folder.path().join("Летний ролик.mp4"));
+    wait(&mut app);
+    assert_eq!(app.suggested_export_name(), "Летний ролик.mp4");
+    app.export(export.clone());
+    wait(&mut app);
+    assert!(app.status.contains("новое имя"), "{}", app.status);
+    assert_eq!(app.suggested_export_name(), "Летний ролик.mp4");
     let mut from_auto = Studio::default();
+    from_auto.recent = recent::Recent::read(history);
+    assert_eq!(
+        from_auto.recent.export_name(&second).as_deref(),
+        Some("Летний ролик")
+    );
     from_auto.open(path_auto);
     wait(&mut from_auto);
     assert_eq!(from_auto.editor.as_ref().unwrap().blocks(), expected);
     assert_eq!(from_auto.settings, app.settings);
+    assert_eq!(from_auto.suggested_export_name(), "Версия 2.финал.mp4");
     assert!((from_auto.clip.as_ref().unwrap().pos - src_time).abs() < 0.0001);
     drop(from_auto);
     click(&ctx, &mut app, 770., 40.);
