@@ -34,7 +34,7 @@ fn edit_controls() {
     click(&ctx, &mut app, 885., 440.);
     assert_eq!(app.settings.millis, 160);
     click(&ctx, &mut app, 1075., 488.);
-    assert_eq!(app.settings, Settings::default());
+    assert_eq!(app.settings, default_mix());
 }
 fn wait(app: &mut Studio) {
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
@@ -48,6 +48,7 @@ fn wait(app: &mut Studio) {
 #[ignore = "Requires STUDIO_INPUT, local models and FFmpeg"]
 fn render_and_save() {
     let mut app = Studio::default();
+    app.settings = Settings::default();
     let ctx = egui::Context::default();
     let path = std::env::var_os("STUDIO_INPUT").unwrap();
     app.open(path.clone().into());
@@ -91,6 +92,14 @@ fn render_and_save() {
     let event = &c.events[0];
     let src_time = event.source_s[0] + 0.01;
     c.pos = event.first_insert_s + 0.01;
+    let copy = folder.path().join("background.mp4");
+    app.export(copy.clone());
+    wait(&mut app);
+    assert_eq!(
+        std::fs::read(&copy).unwrap(),
+        std::fs::read(&export).unwrap()
+    );
+    assert!(app.status.contains("Сохранено"));
     let path_auto = folder.path().join("auto.mhr");
     app.save_project(&path_auto, false).unwrap();
     let mut from_auto = Studio::default();
@@ -165,6 +174,7 @@ fn drag_with_shift(ctx: &egui::Context, app: &mut Studio, from: f32, to: f32, sh
 #[ignore = "Requires STUDIO_INPUT pointing at a short video with audio"]
 fn manual_edit_export() {
     let mut app = Studio::default();
+    app.settings = Settings::default();
     let ctx = egui::Context::default();
     app.open(std::env::var_os("STUDIO_INPUT").unwrap().into());
     wait(&mut app);
@@ -240,6 +250,7 @@ fn manual_edit_export() {
 #[ignore = "Requires STUDIO_INPUT pointing at a short video with speech, models and FFmpeg"]
 fn regenerate_region() {
     let mut app = Studio::default();
+    app.settings = Settings::default();
     let ctx = egui::Context::default();
     app.open(std::env::var_os("STUDIO_INPUT").unwrap().into());
     wait(&mut app);
@@ -348,6 +359,7 @@ fn project_roundtrip() {
     app.open(file);
     wait(&mut app);
     assert!(app.clip.is_some(), "{}", app.status);
+    app.settings.effect = Some(max_headroom_effect::Effect::Stutter);
     app.settings.seed = 71;
     click(&ctx, &mut app, 770., 40.);
     click(&ctx, &mut app, 240., 588.);
@@ -579,7 +591,7 @@ fn recent_menu_protects_edits() {
     press_label(&ctx, &mut app, "Новый");
     press_label(&ctx, &mut app, "Не сохранять");
     assert!(app.clip.is_none() && app.document.is_none());
-    assert_eq!(app.settings, Settings::default());
+    assert_eq!(app.settings, default_mix());
     assert_eq!(app.recent.entries.len(), 2);
 }
 #[test]
@@ -633,6 +645,7 @@ fn mixed_edit_project() {
     use max_headroom_effect::{Effect, manual::Block};
     let ctx = egui::Context::default();
     let mut app = Studio::default();
+    app.settings = Settings::default();
     app.open(std::env::var_os("STUDIO_INPUT").unwrap().into());
     wait(&mut app);
     let original = app.clip.as_ref().unwrap().times.len();
@@ -880,7 +893,7 @@ fn freeze_controls_can_be_combined_and_reset() {
         max_headroom_effect::FreezeStyle::signal()
     );
     press_label(&ctx, &mut app, "Готово");
-    assert_eq!(app.settings.mix.freeze, app.settings.freeze);
+    assert_eq!(app.settings.mix.freeze.count(), 5);
 }
 #[test]
 #[ignore = "Requires STUDIO_INPUT pointing at a short video with audio and FFmpeg"]
@@ -932,7 +945,7 @@ fn mix_freeze_styles_stay_open() {
     let ctx = egui::Context::default();
     app.settings.effect = None;
     click(&ctx, &mut app, 1070., 111.);
-    press_label(&ctx, &mut app, "Стиль Freeze (3/5)");
+    press_label(&ctx, &mut app, "Стиль Freeze (5/5)");
     press_label(&ctx, &mut app, "Classic");
     assert_eq!(app.settings.mix.freeze.count(), 0);
     press_label(&ctx, &mut app, "Zoom / приближение");
@@ -1051,4 +1064,79 @@ fn changing_to_mix_must_not_save_old_insert_plan_as_mix() {
             .collect::<Vec<_>>(),
         blocks
     );
+}
+#[test]
+#[ignore = "Requires STUDIO_LONG pointing at a long video with audio"]
+fn long_preview_reports_frame_progress_and_cancels() {
+    let source = PathBuf::from(std::env::var_os("STUDIO_LONG").unwrap());
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    app.open(source.clone());
+    let mut observed = Vec::new();
+    let mut previous = "";
+    let deadline = std::time::Instant::now() + Duration::from_secs(240);
+    while let Some(w) = &app.work {
+        assert!(std::time::Instant::now() < deadline);
+        let p = w.token.snapshot();
+        if p.label != previous {
+            println!("{} {:.1}s", p.label, p.started.elapsed().as_secs_f32());
+            previous = p.label;
+        }
+        if p.label == "Подготовка кадров"
+            && p.done > 0
+            && p.done < p.total
+            && observed.last() != Some(&p.done)
+        {
+            observed.push(p.done);
+        }
+        thread::sleep(Duration::from_millis(40));
+        app.finish();
+    }
+    assert!(app.clip.is_some(), "{}", app.status);
+    let c = app.clip.as_mut().unwrap();
+    println!(
+        "{} frames, {} seconds, {} progress updates",
+        c.times.len() - 1,
+        c.duration,
+        observed.len()
+    );
+    assert!(observed.len() >= 2 && observed.windows(2).all(|pair| pair[0] < pair[1]));
+    c.seek(c.duration - 0.1).unwrap();
+    c.frame(&ctx).unwrap();
+    app.open(source);
+    click(&ctx, &mut app, 975., 667.);
+    wait(&mut app);
+    assert_eq!(app.status, "Отменено");
+    assert!(app.clip.is_some());
+}
+#[test]
+fn startup_matches_reset_in_mix() {
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    let initial = app.settings;
+    assert_eq!(initial.effect, None);
+    assert_eq!(initial.mix.count(), 5);
+    assert_eq!(initial.mix.freeze.count(), 5);
+    assert_eq!(initial.mode, 'D');
+    assert_eq!(initial.seed, 42);
+    app.settings.mix.freeze = Default::default();
+    app.settings.interval = 9;
+    click(&ctx, &mut app, 1075., 488.);
+    assert_eq!(app.settings, initial);
+}
+#[test]
+fn export_refuses_cancelled_and_existing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("a.mp4");
+    let dest = dir.path().join("b.mp4");
+    std::fs::write(&src, vec![42u8; 2_000_000]).unwrap();
+    let cancelled = Job::default();
+    cancelled.cancel();
+    assert!(player::export(&cancelled, &src, &dest).is_err());
+    assert!(!dest.exists());
+    let job = Job::default();
+    player::export(&job, &src, &dest).unwrap();
+    assert_eq!(job.snapshot().fraction(), Some(1.));
+    assert_eq!(std::fs::read(&dest).unwrap(), std::fs::read(&src).unwrap());
+    assert!(player::export(&Job::default(), &src, &dest).is_err());
 }

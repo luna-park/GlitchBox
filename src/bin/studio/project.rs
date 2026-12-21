@@ -16,6 +16,12 @@ pub(super) fn fingerprint(job: &Job, path: &Path) -> Result<String> {
     let mut file =
         fs::File::open(path).with_context(|| format!("Не удалось открыть {}", path.display()))?;
     let mut hash = Sha256::new();
+    job.stage(
+        "Проверка видео",
+        max_headroom_effect::Unit::Bytes,
+        file.metadata()?.len(),
+    );
+    let mut done = 0;
     let mut buf = vec![0; 256 * 1024];
     loop {
         ensure!(!job.cancelled(), "Отменено");
@@ -24,6 +30,8 @@ pub(super) fn fingerprint(job: &Job, path: &Path) -> Result<String> {
             break;
         }
         hash.update(&buf[..n]);
+        done += n as u64;
+        job.update(done);
     }
     Ok(format!("{:x}", hash.finalize()))
 }
@@ -341,7 +349,7 @@ impl Studio {
             new_video: false,
             token,
             restore: Some(restore),
-            handle: thread::spawn(move || loading.load(&job)),
+            handle: thread::spawn(move || loading.load(&job).map(super::Done::loaded)),
         });
         Ok(())
     }

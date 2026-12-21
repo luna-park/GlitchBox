@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, ColorImage, TextureHandle};
-use max_headroom_effect::{Event, Job, Settings, generate};
+use max_headroom_effect::{Event, Job, Settings, Unit, generate};
 use rodio::{OutputStream, OutputStreamBuilder, Sink, buffer::SamplesBuffer};
 use std::{
     path::{Path, PathBuf},
@@ -84,7 +84,7 @@ impl Clip {
             max_headroom_effect::timeline(job, file.to_str().context("Путь к файлу")?)?;
         let sound = max_headroom_effect::audio(delta, *times.last().unwrap());
         let raw = job
-            .run(
+            .ffmpeg(
                 Command::new("ffmpeg")
                     .args(["-v", "error", "-i"])
                     .arg(&file)
@@ -92,6 +92,9 @@ impl Clip {
                         "-map", "0:a:0", "-af", &sound, "-ac", "2", "-ar", "48000", "-f", "f32le",
                         "-",
                     ]),
+                "Подготовка звука",
+                Unit::Micros,
+                (*times.last().unwrap() * 1e6) as u64,
             )
             .context("Не удалось прочитать звук. Проверьте наличие аудиодорожки")?;
         let audio: Vec<_> = raw
@@ -100,13 +103,14 @@ impl Clip {
             .iter()
             .map(|&x| f32::from_le_bytes(x))
             .collect();
+        drop(raw);
         ensure!(!audio.is_empty(), "Нет звука");
         let levels = audio
             .chunks(1920)
             .map(|p| (p.iter().map(|x| x * x).sum::<f32>() / p.len() as f32).sqrt())
             .collect();
         let filter = "scale=768:432:force_original_aspect_ratio=decrease:force_divisible_by=2";
-        let frames = job.run(
+        let frames = job.ffmpeg(
             Command::new("ffmpeg")
                 .args(["-v", "error", "-i"])
                 .arg(&file)
@@ -126,12 +130,20 @@ impl Clip {
                     "image2pipe",
                     "-",
                 ]),
+            "Подготовка кадров",
+            Unit::Frames,
+            (times.len() - 1) as u64,
         )?;
+        job.stage("Индексация кадров", Unit::Frames, (times.len() - 1) as u64);
         // The encoder writes a stream of JPEGs without embedded thumbnails.
         let mut ends = vec![0];
         for (i, pair) in frames.windows(2).enumerate() {
             if pair == [255, 217] {
-                ends.push(i + 2)
+                ends.push(i + 2);
+                if ends.len().is_multiple_of(32) {
+                    job.check()?;
+                    job.update((ends.len() - 1) as u64)
+                }
             }
         }
         ensure!(ends.len() > 1, "Нет кадров предпросмотра");
@@ -228,13 +240,37 @@ impl Clip {
             }
         }
     }
+    #[cfg(test)]
     pub fn save(&self, to: &Path) -> Result<()> {
         ensure!(self.settings.is_some(), "Сначала создайте эффект");
-        let mut src = std::fs::File::open(&self.file)?;
-        let mut dest = std::fs::File::create_new(to).context("Выберите новое имя файла")?;
-        std::io::copy(&mut src, &mut dest)?;
-        Ok(())
+        export(&Job::default(), &self.file, to)
     }
+}
+pub(super) fn export(job: &Job, from: &Path, to: &Path) -> Result<()> {
+    use std::io::{Read, Write};
+    ensure!(!to.exists(), "Выберите новое имя файла");
+    let mut src = std::fs::File::open(from)?;
+    let total = src.metadata()?.len();
+    job.stage("Копирование MP4", Unit::Bytes, total);
+    let mut tmp = tempfile::NamedTempFile::new_in(to.parent().context("Папка экспорта")?)?;
+    let mut buf = vec![0; 1024 * 1024];
+    let mut done = 0;
+    loop {
+        job.check()?;
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        tmp.write_all(&buf[..n])?;
+        done += n as u64;
+        job.update(done);
+    }
+    ensure!(done == total, "Не удалось скопировать MP4 целиком");
+    tmp.as_file().sync_all()?;
+    job.check()?;
+    tmp.persist_noclobber(to)
+        .context("Не удалось сохранить MP4 без перезаписи")?;
+    Ok(())
 }
 #[test]
 #[ignore = "Requires STUDIO_INPUT, FFmpeg and an audio output"]

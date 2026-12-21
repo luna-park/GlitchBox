@@ -3,6 +3,7 @@ mod edit;
 mod effects;
 mod menu;
 mod player;
+mod progress;
 mod project;
 mod recent;
 mod selection;
@@ -61,13 +62,21 @@ fn clock(t: f64) -> String {
     format!("{:02}:{:05.2}", t as u64 / 60, t % 60.)
 }
 
+enum Done {
+    Loaded(Box<Clip>),
+    Exported(PathBuf),
+}
+impl Done {
+    fn loaded(c: Clip) -> Self {
+        Self::Loaded(Box::new(c))
+    }
+}
 struct Work {
     new_video: bool,
     restore: Option<Arc<project::Restore>>,
     token: Arc<Job>,
-    handle: thread::JoinHandle<Result<Clip>>,
+    handle: thread::JoinHandle<Result<Done>>,
 }
-#[derive(Default)]
 struct Studio {
     recent: recent::Recent,
     pending: Option<menu::Action>,
@@ -81,6 +90,31 @@ struct Studio {
     work: Option<Work>,
     settings: Settings,
     status: String,
+}
+fn default_mix() -> Settings {
+    let mut settings = Settings {
+        effect: None,
+        ..Default::default()
+    };
+    settings.mix.freeze = max_headroom_effect::FreezeStyle::all();
+    settings
+}
+impl Default for Studio {
+    fn default() -> Self {
+        Self {
+            recent: Default::default(),
+            pending: None,
+            closing: false,
+            document: None,
+            source: None,
+            clip: None,
+            alternate: None,
+            editor: None,
+            work: None,
+            settings: default_mix(),
+            status: String::new(),
+        }
+    }
 }
 impl Drop for Studio {
     fn drop(&mut self) {
@@ -109,7 +143,7 @@ impl Studio {
             new_video: true,
             token,
             restore: None,
-            handle: thread::spawn(move || Clip::load(&job, &file, None)),
+            handle: thread::spawn(move || Clip::load(&job, &file, None).map(Done::loaded)),
         });
     }
     fn begin_edit(&mut self) {
@@ -168,6 +202,24 @@ impl Studio {
                 } else {
                     Clip::load(&job, &src, opts)
                 }
+                .map(Done::loaded)
+            }),
+        });
+    }
+    fn export(&mut self, path: PathBuf) {
+        let Some(clip) = &self.clip else { return };
+        clip.pause();
+        let src = clip.file.clone();
+        let token = Arc::new(Job::default());
+        let job = token.clone();
+        self.status = "Экспорт MP4...".into();
+        self.work = Some(Work {
+            new_video: false,
+            restore: None,
+            token,
+            handle: thread::spawn(move || {
+                player::export(&job, &src, &path)?;
+                Ok(Done::Exported(path))
             }),
         });
     }
@@ -180,12 +232,14 @@ impl Studio {
             .handle
             .join()
             .unwrap_or_else(|_| Err(anyhow::anyhow!("Обработка прервана")));
-        if work.token.cancelled() {
+        if work.token.cancelled() && !matches!(result, Ok(Done::Exported(_))) {
             self.status = "Отменено".into();
             return;
         }
         match result {
-            Ok(mut c) => {
+            Ok(Done::Exported(path)) => self.status = format!("Сохранено: {}", path.display()),
+            Ok(Done::Loaded(c)) => {
+                let mut c = *c;
                 if let Some(restore) = work.restore {
                     Arc::into_inner(restore)
                         .expect("project loader finished")
@@ -372,19 +426,13 @@ impl Studio {
             egui::DragValue::new(&mut s.seed).range(0..=u32::MAX as u64),
         );
         if button(ui, rect(x + 164., 473., 98., 30.), "Сбросить", false, true) {
-            let in_mix = s.effect.is_none();
-            *s = Settings::default();
-            if in_mix {
-                s.effect = None;
-                s.mix.freeze = max_headroom_effect::FreezeStyle::all();
-            }
+            *s = if s.effect.is_none() {
+                default_mix()
+            } else {
+                Settings::default()
+            };
         }
-        if let Some(w) = &self.work {
-            if button(ui, rect(x, h - 93., 262., 48.), "Отменить", false, true) {
-                w.token.cancel();
-                self.status = "Остановка...".into()
-            }
-        } else if button(
+        if button(
             ui,
             rect(x, h - 93., 262., 48.),
             "Создать эффект",
@@ -397,15 +445,20 @@ impl Studio {
     fn preview(&mut self, ui: &mut Ui, w: f32, h: f32) -> Result<()> {
         let view = rect(20., 82., w, h - 278.);
         ui.painter().rect_filled(view, 10, C::BLACK);
+        let active = self
+            .work
+            .as_ref()
+            .map(|w| w.token.as_ref())
+            .or_else(|| self.editor.as_ref()?.selection.active_job());
+        if let Some(job) = active {
+            progress::show(ui, view, job);
+            return Ok(());
+        }
         let Some(c) = self.clip.as_mut() else {
             ui.painter().text(
                 view.center(),
                 Align2::CENTER_CENTER,
-                if self.work.is_some() {
-                    "Подготовка предпросмотра..."
-                } else {
-                    "Перетащите видео или проект .mhr сюда"
-                },
+                "Перетащите видео или проект .mhr сюда",
                 FontId::proportional(18.),
                 MUTED,
             );
@@ -576,30 +629,35 @@ impl Studio {
             "Экспорт MP4",
             true,
             ready.is_some() && !stale && self.work.is_none() && self.editor.is_none(),
-        ) && let Some(c) = &self.clip
-            && let Some(file) = rfd::FileDialog::new()
-                .set_file_name("stutter.mp4")
-                .add_filter("MP4", &["mp4"])
-                .save_file()
+        ) && let Some(file) = rfd::FileDialog::new()
+            .set_file_name("stutter.mp4")
+            .add_filter("MP4", &["mp4"])
+            .save_file()
         {
-            self.status = match c.save(&file) {
-                Ok(()) => format!("Сохранено: {}", file.display()),
-                Err(e) => format!("{e:#}"),
-            };
+            self.export(file);
         }
         ui.painter()
             .rect_filled(rect(w - 320., 82., 300., h - 108.), 12, PANEL);
-        if self.editor.is_some() && self.work.is_some() {
-            text(ui, w - 301., 120., 18., WHITE, "Сборка видео...");
+        if let Some(work) = &self.work {
+            text(ui, w - 301., 120., 18., WHITE, "Обработка");
+            text(
+                ui,
+                w - 301.,
+                157.,
+                14.,
+                MUTED,
+                "Индикатор показывает прогресс",
+            );
+            text(ui, w - 301., 177., 14., MUTED, "текущего этапа.");
             if button(
                 ui,
                 rect(w - 301., h - 93., 262., 48.),
                 "Отменить",
                 false,
                 true,
-            ) && let Some(work) = &self.work
-            {
+            ) {
                 work.token.cancel();
+                self.status = "Остановка...".into();
             }
         } else if let (Some(editor), Some(c)) = (&mut self.editor, &mut self.clip) {
             match editor.panel(ui, w - 301., h, c) {
@@ -636,7 +694,7 @@ impl Studio {
             Sense::hover(),
         )
         .on_hover_text(status);
-        if self.work.is_some() || self.clip.as_ref().is_some_and(Clip::playing) {
+        if self.work.is_none() && self.clip.as_ref().is_some_and(Clip::playing) {
             ui.ctx().request_repaint_after(Duration::from_millis(12));
         }
     }

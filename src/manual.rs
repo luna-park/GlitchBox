@@ -134,7 +134,7 @@ impl Analysis {
             .ok_or_else(|| anyhow::anyhow!("Путь к файлу"))?;
         let (times, delta) = timeline(job, input)?;
         let sound = audio(delta, *times.last().unwrap());
-        let signals = super::analyze(job, input, &sound)?;
+        let signals = super::analyze(job, input, &sound, *times.last().unwrap())?;
         let pixels = crate::insert::thumbnails(job, input, times.len() - 1)?;
         Ok(Self {
             times,

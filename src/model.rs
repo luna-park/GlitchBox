@@ -85,11 +85,11 @@ fn windows(samples: &[f32]) -> Vec<f32> {
     buffer
 }
 
-pub(super) fn predict(path: &Path, samples: &[f32]) -> Result<Vec<f32>> {
-    predict_bytes(&std::fs::read(path)?, samples)
+pub(super) fn predict(job: &crate::Job, path: &Path, samples: &[f32]) -> Result<Vec<f32>> {
+    predict_bytes(job, &std::fs::read(path)?, samples)
 }
 
-pub(super) fn predict_bytes(bytes: &[u8], samples: &[f32]) -> Result<Vec<f32>> {
+pub(super) fn predict_bytes(job: &crate::Job, bytes: &[u8], samples: &[f32]) -> Result<Vec<f32>> {
     ensure!(!samples.is_empty(), "empty VAD input");
     let mut session = Session::builder()?
         .with_intra_threads(1)
@@ -101,7 +101,13 @@ pub(super) fn predict_bytes(bytes: &[u8], samples: &[f32]) -> Result<Vec<f32>> {
     let mut h = vec![0f32; 128];
     let mut c = vec![0f32; 128];
     let mut previous = [0f32; CONTEXT];
-    for block in samples.chunks(512 * FRAME) {
+    job.stage(
+        "Поиск речи и пауз",
+        crate::Unit::Steps,
+        samples.len().div_ceil(512 * FRAME) as u64,
+    );
+    for (index, block) in samples.chunks(512 * FRAME).enumerate() {
+        job.check()?;
         let count = block.len().div_ceil(FRAME);
         let mut data = windows(block);
         data[..CONTEXT].copy_from_slice(&previous);
@@ -121,6 +127,7 @@ pub(super) fn predict_bytes(bytes: &[u8], samples: &[f32]) -> Result<Vec<f32>> {
             "invalid Silero output"
         );
         scores.extend_from_slice(values);
+        job.update((index + 1) as u64);
         h = outputs
             .get("hn")
             .context("missing hn")?
@@ -154,9 +161,12 @@ pub struct Signals {
     pub curves: Vec<[f32; 3]>,
     pub rms: Vec<f32>,
 }
-pub fn analyze(samples: &[f32], dir: &Path) -> Result<Signals> {
-    let vad = predict(&dir.join("silero-vad-6.3-sequence.onnx"), samples)?;
+pub fn analyze(job: &crate::Job, samples: &[f32], dir: &Path) -> Result<Signals> {
+    let vad = predict(job, &dir.join("silero-vad-6.3-sequence.onnx"), samples)?;
+    job.step("Анализ артикуляции");
+    job.check()?;
     let mel = features(samples);
+    job.check()?;
     let input = Tensor::from_array(([1, mel.len() / 80, 80], mel))?;
     let mut session = Session::builder()?
         .with_intra_threads(2)

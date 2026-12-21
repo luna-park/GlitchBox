@@ -9,17 +9,18 @@ mod model;
 mod plan;
 pub mod review;
 use anyhow::{Context, Result, ensure};
-pub use job::Job;
+pub use job::{Job, Progress, Unit};
 pub use plan::{Event, Mix, Settings};
 use serde_json::{Value, json};
 use std::{env, fs, path::Path, process::Command};
 
 pub fn timeline(job: &Job, input: &str) -> Result<(Vec<f64>, f64)> {
+    job.step("Чтение параметров видео");
     let data = job.run(Command::new("ffprobe").args([
         "-v",
         "error",
         "-show_entries",
-        "stream=codec_type,start_time,duration",
+        "stream=codec_type,start_time,duration,nb_frames",
         "-of",
         "json",
         input,
@@ -36,17 +37,24 @@ pub fn timeline(job: &Job, input: &str) -> Result<(Vec<f64>, f64)> {
         .context("Нет аудиодорожки")?;
     let origin = |s: &Value| s["start_time"].as_str().unwrap_or("0").parse::<f64>();
     let delta = origin(a)? - origin(v)?;
-    let data = job.run(Command::new("ffprobe").args([
-        "-v",
-        "error",
-        "-select_streams",
-        "v:0",
-        "-show_entries",
-        "frame=best_effort_timestamp_time,duration_time",
-        "-of",
-        "json",
-        input,
-    ]))?;
+    let frames = v["nb_frames"]
+        .as_str()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_default();
+    let data = job.probe(
+        Command::new("ffprobe").args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "frame=best_effort_timestamp_time,duration_time",
+            "-of",
+            "json",
+            input,
+        ]),
+        frames,
+    )?;
     let frames: Value = serde_json::from_slice(&data)?;
     let list = frames["frames"].as_array().context("Нет кадров")?;
     let mut t = list
@@ -172,15 +180,21 @@ fn render(
     sound: &str,
     events: &[Event],
 ) -> Result<()> {
+    job.step("Подготовка монтажа");
     let parts = spans(events, t.len() - 1);
     let pcm = if events
         .iter()
         .any(|e| e.effect == Effect::Freeze && e.freeze.audio)
     {
-        let bytes = job.run(Command::new("ffmpeg").args([
-            "-v", "error", "-i", input, "-map", "0:a:0", "-af", sound, "-ac", "1", "-ar", "48000",
-            "-f", "f32le", "-",
-        ]))?;
+        let bytes = job.ffmpeg(
+            Command::new("ffmpeg").args([
+                "-v", "error", "-i", input, "-map", "0:a:0", "-af", sound, "-ac", "1", "-ar",
+                "48000", "-f", "f32le", "-",
+            ]),
+            "Подготовка звука Freeze",
+            Unit::Micros,
+            (t[t.len() - 1] * 1e6) as u64,
+        )?;
         bytes
             .as_chunks::<4>()
             .0
@@ -252,7 +266,8 @@ fn render(
     graph += &format!("{pairs}concat=n={n}:v=1:a=1[v][a]");
     let script = path.with_extension("filters");
     fs::write(&script, graph)?;
-    let result = job.run(
+    let output_duration = t[t.len() - 1] + events.iter().map(Event::added_seconds).sum::<f64>();
+    let result = job.ffmpeg(
         Command::new("ffmpeg")
             .args([
                 "-v",
@@ -280,17 +295,25 @@ fn render(
                 "192k",
             ])
             .arg(path),
+        "Сборка видео",
+        Unit::Micros,
+        (output_duration * 1e6) as u64,
     );
     fs::remove_file(script)?;
     result?;
     Ok(())
 }
 
-fn analyze(job: &Job, input: &str, sound: &str) -> Result<model::Signals> {
-    let raw = job.run(Command::new("ffmpeg").args([
-        "-v", "error", "-i", input, "-map", "0:a:0", "-af", sound, "-ac", "1", "-ar", "16000",
-        "-f", "f32le", "-",
-    ]))?;
+fn analyze(job: &Job, input: &str, sound: &str, duration: f64) -> Result<model::Signals> {
+    let raw = job.ffmpeg(
+        Command::new("ffmpeg").args([
+            "-v", "error", "-i", input, "-map", "0:a:0", "-af", sound, "-ac", "1", "-ar", "16000",
+            "-f", "f32le", "-",
+        ]),
+        "Извлечение звука",
+        Unit::Micros,
+        (duration * 1e6) as u64,
+    )?;
     let mut samples: Vec<_> = raw
         .as_chunks::<4>()
         .0
@@ -308,7 +331,7 @@ fn analyze(job: &Job, input: &str, sound: &str) -> Result<model::Signals> {
                 .filter(|d| d.is_dir())
                 .unwrap_or_else(|| "../CartoonLipSync/models".into())
         });
-    let signals = model::analyze(&samples, &models)
+    let signals = model::analyze(job, &samples, &models)
         .with_context(|| format!("Модели {}", models.display()))?;
 
     Ok(signals)
@@ -328,7 +351,7 @@ pub fn generate(
     let (t, delta) = timeline(job, input)?;
     let duration = *t.last().unwrap();
     let sound = audio(delta, duration);
-    let signals = analyze(job, input, &sound)?;
+    let signals = analyze(job, input, &sound, duration)?;
     if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -339,6 +362,7 @@ pub fn generate(
     } else {
         vec![]
     };
+    job.step("Подбор эффектов");
     let mut variants = std::collections::BTreeMap::new();
     for mode in 'A'..='E' {
         if !compare && mode != settings.mode {

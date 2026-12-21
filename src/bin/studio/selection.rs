@@ -49,6 +49,9 @@ impl Selection {
     pub fn analysis(&self) -> Option<&Analysis> {
         self.cache.as_ref()
     }
+    pub fn active_job(&self) -> Option<&Job> {
+        self.pending.as_ref().map(|p| p.job.as_ref())
+    }
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }

@@ -125,7 +125,8 @@ fn mix_controls(ui: &mut Ui, s: &mut Settings) {
     ui.horizontal(|ui| {
         ui.strong("На речи");
         if ui.button("Включить все 5").clicked() {
-            s.mix = Default::default();
+            s.mix.speech.fill(true);
+            s.mix.random_insert = true;
         }
     });
     for (i, effect) in Effect::ALL.into_iter().enumerate() {

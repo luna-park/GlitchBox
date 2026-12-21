@@ -129,24 +129,29 @@ impl Insert {
 
 const PIXELS: usize = 32 * 18;
 pub(crate) fn thumbnails(job: &Job, input: &str, frames: usize) -> Result<Vec<u8>> {
-    let data = job.run(Command::new("ffmpeg").args([
-        "-v",
-        "error",
-        "-i",
-        input,
-        "-map",
-        "0:v:0",
-        "-an",
-        "-vf",
-        "scale=32:18:flags=area",
-        "-fps_mode",
-        "passthrough",
-        "-pix_fmt",
-        "gray",
-        "-f",
-        "rawvideo",
-        "-",
-    ]))?;
+    let data = job.ffmpeg(
+        Command::new("ffmpeg").args([
+            "-v",
+            "error",
+            "-i",
+            input,
+            "-map",
+            "0:v:0",
+            "-an",
+            "-vf",
+            "scale=32:18:flags=area",
+            "-fps_mode",
+            "passthrough",
+            "-pix_fmt",
+            "gray",
+            "-f",
+            "rawvideo",
+            "-",
+        ]),
+        "Поиск подходящих кадров",
+        crate::Unit::Frames,
+        frames as u64,
+    )?;
     ensure!(
         data.len() == frames * PIXELS,
         "Число миниатюр не совпадает с исходником"
