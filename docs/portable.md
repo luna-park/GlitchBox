@@ -16,7 +16,7 @@
 | `DirectML.dll` | Зависимость используемой сборки ONNX Runtime |
 | `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` | Библиотеки Microsoft Visual C++ x64 |
 | `models/offline.onnx`, `models/silero-vad-6.3-sequence.onnx` | Общие внешние модели для GUI и CLI |
-| `README.txt`, `docs/editor.md`, `docs/cli.md` | Быстрый старт и полные инструкции |
+| [README.md](../README-portable.md), `docs/editor.md`, `docs/cli.md` | Быстрый старт и полные инструкции |
 | `licenses/` | Сведения о компонентах, тексты лицензий, уведомления и отчёт о покрытии зависимостей Rust |
 | `manifest.json` | Версия, целевая платформа, ревизия Git, признак локальных изменений, версии инструментов и SHA-256 всех остальных файлов |
 

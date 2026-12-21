@@ -217,7 +217,7 @@ def assemble(folder, meta, revision, kind):
                  "DirectML-LICENSE.txt", "DirectML-ThirdPartyNotices.txt", "Components.txt"):
         put(ROOT/"licenses"/name, "licenses/"+name)
     package_notices(folder, packages, put)
-    put(ROOT/"docs/portable-readme.txt", "README.txt")
+    put(ROOT/"README-portable.md", "README.md")
     for guide in ("editor.md", "cli.md"):
         put(ROOT/"docs"/guide, "docs/"+guide)
     files = {f.relative_to(folder).as_posix(): digest(f)
