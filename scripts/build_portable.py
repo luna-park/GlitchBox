@@ -1,4 +1,5 @@
 """Build the standalone Windows x64 distribution. Only packaging requires Python."""
+import argparse
 import hashlib
 import json
 import os
@@ -182,7 +183,7 @@ def build():
          "--features", "portable", "--filter-platform", TARGET], cwd=ROOT, env=env))
 
 
-def assemble(folder, meta, revision):
+def assemble(folder, meta, revision, kind):
     def put(src, name):
         dest = folder/name
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -221,7 +222,7 @@ def assemble(folder, meta, revision):
         put(ROOT/"docs"/guide, "docs/"+guide)
     files = {f.relative_to(folder).as_posix(): digest(f)
              for f in sorted(folder.rglob("*")) if f.is_file()}
-    manifest = dict(version=version, platform=TARGET, git=revision, portable=True,
+    manifest = dict(version=version, platform=TARGET, git=revision, portable=True, kind=kind,
                     versions=versions(folder, packages), files=files)
     (folder/"manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest
@@ -230,7 +231,8 @@ def assemble(folder, meta, revision):
 def smoke(folder, work):
     # The source tree, developer profile and PATH must not be required for playback.
     env = os.environ.copy()
-    env.update(PATH="", LOCALAPPDATA=str(work/"profile"), GLITCHBOX_MODELS=str(work/"absent"),
+    env.update(PATH="", LOCALAPPDATA=str(work/"local"), APPDATA=str(work/"roaming"),
+               GLITCHBOX_MODELS=str(work/"absent"),
                HEADROOM_MODELS=str(work/"absent"))
     def run(*args):
         return subprocess.check_output(args, cwd=work, env=env, timeout=120)
@@ -257,7 +259,37 @@ def smoke(folder, work):
                            for e in events])
     test = work/"Тест проекта.mhr"
     test.write_text(json.dumps(project), encoding="utf-8")
-    # Start just this window and close it once its own recent.json confirms project loading.
+    launch(folder, work, env, test)
+    second = work/"Второй проект.mhr"
+    shutil.copyfile(test, second)
+    names = {str(second).lower(): "Перенос"}
+    (folder/"data/export-names.json").write_text(json.dumps(names), encoding="utf-8")
+    moved = work/"После переноса"
+    require(folder.resolve().is_relative_to(work.resolve()) and not moved.exists(),
+            "Invalid relocation path")
+    folder.rename(moved)
+    launch(moved, work, env, second)
+    history = json.loads((moved/"data/recent.json").read_bytes())
+    require(list(map(Path, history)) == [second, test], "Lost portable history")
+    # Exercise the editor's export suggestion without automating a native Save dialog.
+    artifacts = subprocess.check_output(
+        ["cargo", "test", "--release", "--locked", "--features", "portable", "--bin", "studio",
+         "--no-run", "--message-format=json"], env=build_env(), cwd=ROOT)
+    harness, = [item["executable"] for item in map(json.loads, artifacts.splitlines())
+                if item.get("executable") and item["target"]["name"] == "studio"]
+    probe = moved/"preferences-test.exe"
+    shutil.copyfile(harness, probe)
+    env["GB_TEST_PROJECT"] = str(second)
+    report = run(probe, "--ignored", "--exact", "tests::relocated_preferences")
+    require(b"1 passed" in report, "Portable preferences test did not run")
+    for profile in ("local", "roaming"):
+        require(not (work/profile/"GlitchBox").exists(), "Unexpected user profile writes")
+    print("PASS: empty PATH, 58 frames, audio 2.32 s, local DLLs, relocated history and export name")
+
+
+def launch(folder, work, env, test):
+    history = folder/"data/recent.json"
+    previous = history.read_bytes() if history.exists() else None
     shell = Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
     env["GB_FOLDER"] = str(folder)
     check_script = (
@@ -273,7 +305,7 @@ def smoke(folder, work):
     proc = subprocess.Popen([folder/APP, test], cwd=work, env=env, startupinfo=startup)
     try:
         deadline = time.monotonic() + 60
-        while not (folder/"data/recent.json").exists():
+        while not history.exists() or history.read_bytes() == previous:
             require(proc.poll() is None and time.monotonic() < deadline, "GUI project load failed")
             time.sleep(0.1)
         env["GB_PID"] = str(proc.pid)
@@ -288,8 +320,7 @@ def smoke(folder, work):
             proc.wait()
     recent = json.loads((folder/"data/recent.json").read_bytes())
     require(Path(recent[0]) == test, "Portable history did not record test project")
-    require(not (work/"profile/GlitchBox").exists(), "Unexpected user profile writes")
-    print("PASS: empty PATH, 58 frames, audio 2.32 s, GUI project, local data and DLLs")
+
 
 
 def verify(archive, manifest, work):
@@ -307,23 +338,34 @@ def verify(archive, manifest, work):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--preview", action="store_true", help="Allow local changes in a preview ZIP")
+    preview = parser.parse_args().preview
     revision = git_state()
+    require(preview or not revision["dirty"], "Commit changes or use make portable-check")
+    package, = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--no-deps", "--offline", "--format-version", "1"],
+        cwd=ROOT))["packages"]
+    version = package["version"]
+    suffix = "-preview" if preview else ""
+    name = f"GlitchBox-{version}-win64{suffix}.zip"
+    dest = OUTPUT/name
+    checksum = OUTPUT/(name+".sha256")
+    require(not dest.exists() and not checksum.exists(),
+            "Archive already exists, use a new GLITCHBOX_RELEASE_DIR")
     meta = build()
     OUTPUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="package-", dir=BUILD) as tmp:
         folder = Path(tmp)/"stage"/"GlitchBox"
-        manifest = assemble(folder, meta, revision)
-        name = f"GlitchBox-{manifest['version']}-win64.zip"
+        manifest = assemble(folder, meta, revision, "preview" if preview else "release")
+        require(manifest["version"] == version, "Version changed during build")
         archive = Path(tmp)/name
-        dest = OUTPUT/name
-        checksum = OUTPUT/(name+".sha256")
-        require(not dest.exists() and not checksum.exists(),
-                "Archive already exists, use a new GLITCHBOX_RELEASE_DIR")
         with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             for path in sorted(folder.rglob("*")):
                 if path.is_file():
                     z.write(path, path.relative_to(folder.parent).as_posix())
-        verify(archive, manifest, Path(tmp))
+        with tempfile.TemporaryDirectory(prefix="glitchbox-") as work:
+            verify(archive, manifest, Path(work).resolve())
         require(git_state() == revision, "Revision changed during build")
         with dest.open("xb") as target, archive.open("rb") as src:
             shutil.copyfileobj(src, target)

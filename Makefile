@@ -2,13 +2,15 @@ SHELL := cmd.exe
 .SHELLFLAGS := /d /c
 .DEFAULT_GOAL := help
 
-.PHONY: help run run-debug build check portable
+.PHONY: help run run-debug build check portable check-media portable-check
 
 help:
 	@echo make run         - Start the release editor
 	@echo make run-debug   - Start the debug editor
 	@echo make build       - Build the release editor
 	@echo make check       - Run project checks
+	@echo make check-media - Run tests with external videos and a saved project
+	@echo make portable-check - Build and verify a preview ZIP
 	@echo make portable    - Build and test the Windows x64 ZIP (GUI and CLI)
 	@echo Optional video: make run VIDEO="C:\Videos\example clip.mp4"
 
@@ -20,6 +22,12 @@ run-debug:
 
 build:
 	cargo build --locked --release --bin studio
+
+check-media:
+	python -B scripts/check_media.py
+
+portable-check:
+	python -B scripts/build_portable.py --preview
 
 portable:
 	python -B scripts/build_portable.py

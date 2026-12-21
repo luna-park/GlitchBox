@@ -1158,3 +1158,17 @@ fn export_refuses_cancelled_and_existing_files() {
     assert_eq!(std::fs::read(&dest).unwrap(), std::fs::read(&src).unwrap());
     assert!(player::export(&Job::default(), &src, &dest).is_err());
 }
+
+#[cfg(feature = "portable")]
+#[test]
+#[ignore = "Run by the package verifier beside the relocated executable"]
+fn relocated_preferences() {
+    let path = PathBuf::from(std::env::var_os("GB_TEST_PROJECT").unwrap());
+    let mut app = Studio::default();
+    app.recent = recent::Recent::load();
+    assert_eq!(app.recent.entries.first(), Some(&path));
+    app.open(path);
+    wait(&mut app);
+    assert!(app.editor.is_some(), "{}", app.status);
+    assert_eq!(app.suggested_export_name(), "Перенос.mp4");
+}
