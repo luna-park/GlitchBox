@@ -208,6 +208,7 @@ impl Editor {
         self.state.blocks.insert(
             i,
             Block {
+                freeze: opts.freeze_for(effect),
                 effect,
                 start,
                 end,
@@ -404,6 +405,9 @@ impl Editor {
                     self.state.blocks[i - 1].end
                 };
                 let b = &mut self.state.blocks[i];
+                if b.effect != effect {
+                    b.freeze = self.selection.settings.freeze_for(effect);
+                }
                 b.effect = effect;
                 if effect == Effect::Micro {
                     b.start = b.end.saturating_sub(frames).max(prev);
@@ -412,6 +416,15 @@ impl Editor {
                 c.pause();
                 let _ = c.seek(c.times[b.start]);
                 self.remember(before);
+            }
+            if b.effect == Effect::Freeze {
+                let mut style = b.freeze;
+                effects::freeze_button(ui, x, &mut style, Some(b.end - b.start));
+                if style != b.freeze {
+                    let before = self.state.clone();
+                    self.state.blocks[i].freeze = style;
+                    self.remember(before);
+                }
             }
         } else {
             effects::settings(ui, x, &mut self.selection.settings);

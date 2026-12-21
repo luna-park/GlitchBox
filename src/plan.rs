@@ -3,6 +3,7 @@ use serde::Serialize;
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Event {
+    pub freeze: crate::FreezeStyle,
     pub effect: Effect,
     pub start: usize,
     pub end: usize,
@@ -69,6 +70,8 @@ pub(crate) fn random(seed: &mut u64) -> u64 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Mix {
+    #[serde(default, skip_serializing_if = "crate::FreezeStyle::is_classic")]
+    pub freeze: crate::FreezeStyle,
     /// In Effect::ALL order. Insertions use a separate pause detector.
     pub speech: [bool; 4],
     pub random_insert: bool,
@@ -76,6 +79,7 @@ pub struct Mix {
 impl Default for Mix {
     fn default() -> Self {
         Self {
+            freeze: crate::FreezeStyle::signal(),
             speech: [true; 4],
             random_insert: true,
         }
@@ -95,6 +99,8 @@ impl Mix {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub struct Settings {
+    #[serde(default, skip_serializing_if = "crate::FreezeStyle::is_classic")]
+    pub freeze: crate::FreezeStyle,
     #[serde(default)]
     pub mix: Mix,
     #[serde(default)]
@@ -119,6 +125,7 @@ fn default_frames() -> usize {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            freeze: Default::default(),
             mix: Mix::default(),
             effect: default_effect(),
             insert: Default::default(),
@@ -134,6 +141,15 @@ impl Default for Settings {
 impl Settings {
     pub fn can_generate(&self) -> bool {
         self.effect.is_some() || self.mix.count() > 0
+    }
+    pub fn freeze_for(self, e: Effect) -> crate::FreezeStyle {
+        if e != Effect::Freeze {
+            Default::default()
+        } else if self.effect.is_none() {
+            self.mix.freeze
+        } else {
+            self.freeze
+        }
     }
     pub fn uses_inserts(&self) -> bool {
         matches!(self.effect, Some(Effect::Insert(_)))
@@ -290,6 +306,7 @@ fn plan_between(
                 Some((
                     score + 0.05 * jitter,
                     Event {
+                        freeze: settings.freeze_for(effect),
                         effect,
                         start,
                         end,

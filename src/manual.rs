@@ -4,6 +4,8 @@ use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Block {
+    #[serde(default, skip_serializing_if = "crate::FreezeStyle::is_classic")]
+    pub freeze: crate::FreezeStyle,
     #[serde(default)]
     pub effect: crate::Effect,
     pub start: usize,
@@ -14,6 +16,7 @@ pub struct Block {
 impl From<&Event> for Block {
     fn from(e: &Event) -> Self {
         Self {
+            freeze: e.freeze,
             effect: e.effect,
             start: e.start,
             end: e.end,
@@ -31,6 +34,7 @@ pub(crate) fn assemble(t: &[f64], blocks: &[Block]) -> Result<Vec<Event>> {
         end,
         copies,
         effect,
+        freeze,
     } in blocks
     {
         ensure!(
@@ -53,6 +57,7 @@ pub(crate) fn assemble(t: &[f64], blocks: &[Block]) -> Result<Vec<Event>> {
         }
         let source_s = [t[start], t[end]];
         events.push(Event {
+            freeze,
             effect,
             start,
             end,
@@ -88,12 +93,14 @@ pub fn apply(job: &Job, input: &str, path: &Path, blocks: &[Block]) -> Result<Ve
 fn variable_pts_and_invalid_edits() {
     let t = [0., 0.04, 0.07, 0.11, 0.16, 0.2];
     let a = Block {
+        freeze: Default::default(),
         effect: Default::default(),
         start: 1,
         end: 3,
         copies: 3,
     };
     let b = Block {
+        freeze: Default::default(),
         effect: Default::default(),
         start: 3,
         end: 5,
@@ -222,18 +229,21 @@ mod tests {
             ..Default::default()
         };
         let left = Block {
+            freeze: Default::default(),
             effect: Default::default(),
             start: 156,
             end: 180,
             copies: 5,
         };
         let mid = Block {
+            freeze: Default::default(),
             effect: Default::default(),
             start: 185,
             end: 189,
             copies: 1,
         };
         let right = Block {
+            freeze: Default::default(),
             effect: Default::default(),
             start: 240,
             end: 255,
@@ -253,12 +263,14 @@ mod tests {
     fn touching_edges_and_seed() {
         let a = analysis();
         let left = Block {
+            freeze: Default::default(),
             effect: Default::default(),
             start: 2,
             end: 20,
             copies: 1,
         };
         let right = Block {
+            freeze: Default::default(),
             effect: Default::default(),
             start: 220,
             end: 222,
@@ -354,6 +366,7 @@ mod mix_tests {
         };
         s.insert.probability = 100;
         let edge = Block {
+            freeze: Default::default(),
             start: 1,
             end: 3,
             copies: 1,

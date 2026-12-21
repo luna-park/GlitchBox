@@ -14,6 +14,7 @@ use max_headroom_effect::{Job, Settings};
 use player::Clip;
 use std::{path::PathBuf, sync::Arc, thread, time::Duration};
 
+const APP_NAME: &str = "Max Headroom Effects";
 const BG: C = C::from_rgb(16, 18, 21);
 const PANEL: C = C::from_rgb(28, 31, 36);
 const CONTROL: C = C::from_rgb(45, 50, 58);
@@ -534,7 +535,7 @@ impl Studio {
             ui.painter()
                 .rect_filled(rect(20. + i as f32 * 8., 26., 5., 23.), 1, LIME);
         }
-        text(ui, 54., 27., 21., WHITE, "MaxHeadRoomEffect");
+        text(ui, 54., 27., 21., WHITE, APP_NAME);
         text(ui, 54., 53., 14., LIME, "luna-park discoteque");
         self.project_bar(ui, w);
         if self.pending.is_some() {
@@ -634,14 +635,14 @@ impl Studio {
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(concat!("MaxHeadRoomEffect v", env!("CARGO_PKG_VERSION")))
+            .with_title(format!("{APP_NAME} v{}", env!("CARGO_PKG_VERSION")))
             .with_inner_size([1160., 740.])
             .with_min_inner_size([930., 630.])
             .with_drag_and_drop(true),
         ..Default::default()
     };
     eframe::run_native(
-        "MaxHeadRoomEffect",
+        APP_NAME,
         opts,
         Box::new(|cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());

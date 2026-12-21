@@ -80,11 +80,11 @@ impl Studio {
             .and_then(|d| d.path.file_name())
             .map(|n| n.to_string_lossy())
             .unwrap_or("Без названия".into());
-        let label = rect(270., 8., (w - 948.).max(0.), 60.);
+        let label = rect(302., 8., (w - 980.).max(0.), 60.);
         if label.width() > 45. {
             let painter = ui.painter().with_clip_rect(label);
             painter.text(
-                pos2(270., 26.),
+                pos2(302., 26.),
                 Align2::LEFT_CENTER,
                 format!("{}{name}", if dirty { "* " } else { "" }),
                 FontId::proportional(16.),
@@ -92,7 +92,7 @@ impl Studio {
             );
             if let Some(src) = self.source.as_ref().and_then(|s| s.file_name()) {
                 painter.text(
-                    pos2(270., 51.),
+                    pos2(302., 51.),
                     Align2::LEFT_CENTER,
                     src.to_string_lossy(),
                     FontId::proportional(13.),
@@ -181,7 +181,7 @@ impl Studio {
             let dialog = if open {
                 dialog
                     .set_title("Открыть проект")
-                    .add_filter("MaxHeadRoomEffect", &["mhr"])
+                    .add_filter(super::APP_NAME, &["mhr"])
             } else {
                 dialog
                     .set_title("Открыть видео")

@@ -1,4 +1,6 @@
 mod effect;
+mod freeze;
+pub use freeze::FreezeStyle;
 pub mod insert;
 pub use effect::Effect;
 mod job;
@@ -105,6 +107,7 @@ enum Playback {
     Muted,
     MutedBack,
     HoldWithSound,
+    Animated(FreezeStyle, usize),
 }
 fn spans(events: &[Event], frames: usize) -> Vec<(usize, usize, Playback)> {
     let mut parts = vec![];
@@ -137,6 +140,11 @@ fn spans(events: &[Event], frames: usize) -> Vec<(usize, usize, Playback)> {
             continue;
         }
         parts.push((prev, e.end, Playback::Forward));
+        if e.effect == Effect::Freeze && e.freeze.count() > 0 {
+            parts.push((e.start, e.end, Playback::Animated(e.freeze, e.copies)));
+            prev = e.end;
+            continue;
+        }
         for _ in 0..e.copies {
             if e.effect == Effect::Reverse {
                 parts.push((e.start, e.end, Playback::Backward))
@@ -165,6 +173,23 @@ fn render(
     events: &[Event],
 ) -> Result<()> {
     let parts = spans(events, t.len() - 1);
+    let pcm = if events
+        .iter()
+        .any(|e| e.effect == Effect::Freeze && e.freeze.audio)
+    {
+        let bytes = job.run(Command::new("ffmpeg").args([
+            "-v", "error", "-i", input, "-map", "0:a:0", "-af", sound, "-ac", "1", "-ar", "48000",
+            "-f", "f32le", "-",
+        ]))?;
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&x| f32::from_le_bytes(x))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let n = parts.len();
     let labels = |k: &str| (0..n).map(|i| format!("[{k}{i}]")).collect::<String>();
     let mut graph = format!(
@@ -176,7 +201,22 @@ fn render(
     for (i, &(l, r, playback)) in parts.iter().enumerate() {
         let start = (t[l] * 48000.).round();
         let end = (t[r] * 48000.).round();
+        let copies = if let Playback::Animated(_, copies) = playback {
+            copies
+        } else {
+            1
+        };
+        let samples = (end - start) as usize * copies;
+        let custom;
         let (video, audio) = match playback {
+            Playback::Animated(style, _) => {
+                custom = if style.audio {
+                    freeze::audio(&pcm, start as usize, end as usize, samples)
+                } else {
+                    format!(",volume=0,apad,atrim=end_sample={samples}")
+                };
+                (style.video(r - l, (r - l) * copies), custom.as_str())
+            }
             Playback::Forward => (String::new(), ""),
             Playback::Backward => (",reverse".into(), ",areverse"),
             Playback::Muted => (String::new(), ",volume=0"),
@@ -203,7 +243,7 @@ fn render(
         if i + 1 < n {
             graph += &format!(
                 ",afade=t=out:st={:.6}:d=0.002",
-                ((end - start) / 48000. - 0.002).max(0.)
+                (samples as f64 / 48000. - 0.002).max(0.)
             );
         }
         graph += &format!("[A{i}];");
@@ -341,6 +381,7 @@ mod tests {
     #[test]
     fn insertion_and_resume() {
         let e = Event {
+            freeze: Default::default(),
             effect: Effect::Stutter,
             start: 50,
             end: 54,

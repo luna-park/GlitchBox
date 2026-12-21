@@ -29,6 +29,7 @@ def verify(plan, original, path, rate):
     events = plan["variants"]["D"]
     assert events, "The fixture must contain enough speech and pauses"
     kinds = []
+    transformed = []
     last = shift = 0
     for e in events:
         start, end = e["start"], e["end"]
@@ -52,8 +53,33 @@ def verify(plan, original, path, rate):
                 donor = np.concatenate([donor[::-1], donor])
                 sound = np.concatenate([sound[::-1, ::-1], sound])
             elif kind == "freeze":
-                donor.fill(end-1)
-                sound = np.zeros_like(sound)
+                style = e["freeze"]
+                length = len(donor)*e["copies"]
+                at = round(e["first_insert_s"]*rate)
+                frames = np.arange(at, at+length)
+                if style["jitter"] or style["zoom"]:
+                    transformed.extend(frames)
+                elif style["glitch"]:
+                    transformed.extend(frames[length//3:length//3+1+int(length>=8)])
+                if style["ping_pong"] and len(donor) >= 3:
+                    donor = end-1-np.resize([1, 2, 1, 0], length)
+                else:
+                    donor = np.full(length, end-1)
+                if style["audio"]:
+                    pcm = sound.flatten()
+                    size = min(len(pcm), 1536)
+                    stop = len(pcm)-size
+                    offset = max([*range(0, stop+1, 48), stop],
+                                 key=lambda i: np.sum(pcm[i:i+size]**2))
+                    grain = pcm[offset:offset+size].copy()
+                    grain[:48] *= np.arange(48)/48
+                    grain[-48:] *= np.arange(48, 0, -1)/48
+                    sound = np.resize(grain*0.8, (length, a.shape[1]))
+                else:
+                    sound = np.zeros((length, a.shape[1]))
+                ids[end:end] = donor.tolist()
+                audio = np.concatenate([audio[:end], sound, audio[end:]])
+                continue
             ids[end:end] = donor.tolist()*e["copies"]
             audio = np.concatenate([audio[:end]] + [sound]*e["copies"] + [audio[end:]])
             continue
@@ -85,7 +111,10 @@ def verify(plan, original, path, rate):
         audio = np.concatenate([audio[:start], sound, audio[resume:]])
     vo, ao = media(path, 48000//rate)
     assert len(vo) == len(ids), (len(vo), len(ids))
-    error = np.abs(v[ids]-vo).mean(axis=1).max()
+    mae = np.abs(v[ids]-vo).mean(axis=1)
+    if transformed:
+        assert mae[transformed].max() > 0.8, "No visible transform on this fixture"
+    error = np.delete(mae, transformed).max() if transformed else mae.max()
     correlation = np.corrcoef(ao.flatten(), audio.flatten())[0, 1]
     print(path, len(events), len(ids), "max MAE", round(error, 3),
           "audio corr.", round(correlation, 6), kinds[::-1], flush=True)
@@ -94,6 +123,11 @@ def verify(plan, original, path, rate):
     for e in events:
         start = round(e["first_insert_s"]*rate)
         end = start+e["end"]-e["start"]
+        if e["effect"] == "freeze":
+            end = start+(end-start)*e["copies"]
+            if e["freeze"]["audio"]:
+                wave = ao[start:end].flatten()[240:-240]
+                assert np.corrcoef(wave[:-1536], wave[1536:])[0, 1] > 0.92
         ref = audio[start:end, trim:-trim].flatten()
         actual = ao[start:end, trim:-trim].flatten()
         if np.max(np.abs(ref)) == 0:
@@ -122,19 +156,26 @@ def main():
     ]
     if "--mix" in sys.argv[3:]:
         cases = [("Unified", "mix", "keep", 65, 160, 42)]
+    if "--freeze" in sys.argv[3:]:
+        cases = [(s, s, "", 0, 160, 42) for s in
+                 ("classic", "jitter", "loop", "zoom", "glitch", "audio",
+                  "jitter,glitch,audio", "jitter,loop,zoom,glitch,audio")]
     for name, mode, timing, probability, ms, seed in cases:
         out = folder/name
         cli = "target/release/max-headroom-effect.exe"
-        if name == "Unified":
+        if "--freeze" in sys.argv[3:]:
+            sp.check_call([cli, "generate", source, out, str(seed), "D", "4", "2",
+                           str(ms), "freeze", "2", "all", mode])
+        elif name == "Unified":
             sp.check_call([cli, "generate", source, out, str(seed), "D", "4", "2", str(ms), "mix"])
         else:
             sp.check_call([cli, "insert", source, out, str(seed), str(ms), str(probability),
                            "2000", mode, timing, "sound"])
         plan = json.loads((out/"plan.json").read_text())
         verify(plan, original, out/"D.mp4", rate)
-        blocks = [{k: e[k] for k in ("start", "end", "effect", "copies")}
+        blocks = [{k: e[k] for k in ("start", "end", "effect", "copies", "freeze")}
                   for e in plan["variants"]["D"]]
-        project = dict(source=str(source), version=4, frames=len(original[0]), sha256=digest,
+        project = dict(source=str(source), version=5, frames=len(original[0]), sha256=digest,
                        cursor=0, settings=plan["settings"], region_settings=plan["settings"],
                        blocks=blocks, selection=None)
         (out/(name+".mhr")).write_text(json.dumps(project, ensure_ascii=False, indent=2),

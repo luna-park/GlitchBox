@@ -43,6 +43,11 @@ impl crate::Event {
         let phase = elapsed % (width * self.effect.passes() as f64);
         match self.effect {
             Effect::Insert(_) => a,
+            Effect::Freeze if self.freeze.ping_pong && self.end - self.start >= 3 => {
+                let step = width / (self.end - self.start) as f64;
+                let back = [1, 2, 1, 0][((elapsed / step + 1e-5) as usize) % 4];
+                (b - back as f64 * step - 0.000001).max(a)
+            }
             Effect::Freeze => (b - 0.000001).max(a),
             Effect::Reverse if phase < width => (b - phase - 0.000001).max(a),
             Effect::Reverse => a + (phase - width),

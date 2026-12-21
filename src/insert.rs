@@ -348,6 +348,7 @@ impl<'a> Search<'a> {
                 };
                 if let Some(pick) = self.donor(start..end, ins, &mut seed, None) {
                     result.push(Block {
+                        freeze: Default::default(),
                         effect: Effect::Insert(pick),
                         start,
                         end,

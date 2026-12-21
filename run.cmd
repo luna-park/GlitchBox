@@ -19,6 +19,6 @@ exit /b 0
 
 :failed
 popd
-echo Could not build or start MaxHeadRoomEffect. 1>&2
+echo Could not build or start Max Headroom Effects. 1>&2
 pause
 exit /b 1

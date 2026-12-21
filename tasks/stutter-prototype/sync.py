@@ -106,3 +106,27 @@ verify_effects("stutter", 2, 2)
 verify_effects("micro", 1, 3)
 verify_effects("reverse", 2, 1)
 verify_effects("freeze", 2, 3)
+
+# After C the three-frame Freeze Loop must play B A B C without changing the markers.
+folder = d/"ping-pong"
+sp.check_call([exe, "generate", d/"markers.mp4", folder, "42", "E", "4", "2",
+               "160", "freeze", "2", "all", "loop,audio"])
+events = json.loads((folder/"plan.json").read_text())["variants"]["E"]
+assert len(events) == 4
+ids = list(idx)
+for e in reversed(events):
+    stop = e["end"]
+    ids[stop:stop] = [stop-2, stop-3, stop-2, stop-1]*2
+out = folder/"E.mp4"
+raw = ff("-i", out, "-fps_mode", "passthrough", "-pix_fmt", "gray", "-f", "rawvideo", "-")
+bars = np.frombuffer(raw, "u1").reshape(-1, 64, 144)[:, 32, 8::16] > 128
+np.testing.assert_array_equal(bars @ (1 << np.arange(9)), ids)
+pcm = np.abs(np.frombuffer(ff("-i", out, "-f", "f32le", "-"), "<f4"))
+for e in events:
+    offset = round(e["first_insert_s"]*48000)
+    grain = pcm[offset:offset+8*1920].reshape(-1, 1536)
+    assert np.min(grain.max(axis=1)) > 0.1
+    assert np.all(grain.argmax(axis=1) == 480)
+    after = offset+8*1920
+    assert np.argmax(pcm[after:after+1920]) == 480
+print("Freeze Loop + Audio", len(ids), "frames and 32 ms audio markers OK")

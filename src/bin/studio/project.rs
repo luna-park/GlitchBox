@@ -60,7 +60,7 @@ pub(super) fn is_project(path: &Path) -> bool {
 impl Project {
     fn validate(&self) -> Result<()> {
         ensure!(
-            matches!(self.version, 1..=4),
+            matches!(self.version, 1..=5),
             "Неподдерживаемая версия проекта: {}",
             self.version
         );
@@ -119,6 +119,11 @@ impl Restore {
         );
         let mut project: Project =
             serde_json::from_slice(&contents).context("Не удалось прочитать проект .mhr")?;
+        if project.version < 5 {
+            for settings in [&mut project.settings, &mut project.region_settings] {
+                settings.mix.freeze = Default::default();
+            }
+        }
         if project.version < 4 {
             for settings in [&mut project.settings, &mut project.region_settings] {
                 if settings.effect.is_none() {
@@ -211,7 +216,7 @@ impl Studio {
                 .map(|_| clip.events.iter().map(Block::from).collect())
         });
         let p = Project {
-            version: 4,
+            version: 5,
             source,
             sha256: src.sha256.clone(),
             frames: src.times.len() - 1,
@@ -280,7 +285,7 @@ impl Studio {
                 .unwrap_or_default()
                 .to_string_lossy();
             path = rfd::FileDialog::new()
-                .add_filter("MaxHeadRoomEffect", &["mhr"])
+                .add_filter(super::APP_NAME, &["mhr"])
                 .set_file_name(format!("{name}.mhr"))
                 .save_file();
         }
@@ -339,6 +344,7 @@ mod tests {
             settings: Settings::default(),
             cursor: 0.1,
             blocks: Some(vec![Block {
+                freeze: Default::default(),
                 effect: Default::default(),
                 start: 1,
                 end: 3,
@@ -362,6 +368,7 @@ mod tests {
         let data = Restore::read(&path).unwrap().project;
         for s in [data.settings, data.region_settings] {
             assert_eq!(s.mix.count(), 4);
+            assert_eq!(s.mix.freeze.count(), 0);
             assert!(!s.uses_inserts());
         }
     }
@@ -369,10 +376,11 @@ mod tests {
     fn invalid_project_data() {
         let mut p = sample();
         p.validate().unwrap();
-        p.version = 5;
+        p.version = 6;
         assert!(p.validate().is_err());
         p = sample();
         p.blocks.as_mut().unwrap().push(Block {
+            freeze: Default::default(),
             effect: Default::default(),
             start: 2,
             end: 6,

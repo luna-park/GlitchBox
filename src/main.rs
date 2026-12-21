@@ -49,8 +49,8 @@ fn main() -> Result<()> {
     }
     let compare = (4..=5).contains(&a.len()) && a[1] == "compare";
     ensure!(
-        compare || ((9..=12).contains(&a.len()) && a[1] == "generate"),
-        "Usage: compare INPUT NEW_DIRECTORY [SEED] | generate INPUT NEW_DIRECTORY SEED MODE INTERVAL_S COPIES LENGTH_MS [stutter|micro|freeze|reverse|mix] [MICRO_FRAMES] [MIX_TYPES] | insert INPUT NEW_DIRECTORY SEED DURATION_MS PROBABILITY GAP_MS MODES keep|extend sound|mute | review DIRECTORY"
+        compare || ((9..=13).contains(&a.len()) && a[1] == "generate"),
+        "Usage: compare INPUT NEW_DIRECTORY [SEED] | generate INPUT NEW_DIRECTORY SEED MODE INTERVAL_S COPIES LENGTH_MS [stutter|micro|freeze|reverse|mix] [MICRO_FRAMES] [MIX_TYPES|all] [FREEZE_STYLES] | insert INPUT NEW_DIRECTORY SEED DURATION_MS PROBABILITY GAP_MS MODES keep|extend sound|mute | review DIRECTORY"
     );
     let mut settings = Settings {
         seed: a.get(4).map_or(Ok(42), |v| v.parse())?,
@@ -75,7 +75,7 @@ fn main() -> Result<()> {
         if let Some(n) = a.get(10) {
             settings.micro_frames = n.parse()?;
         }
-        if let Some(types) = a.get(11) {
+        if let Some(types) = a.get(11).filter(|v| v.as_str() != "all") {
             ensure!(settings.effect.is_none(), "MIX_TYPES requires mix");
             settings.mix.speech.fill(false);
             settings.mix.random_insert = false;
@@ -88,6 +88,29 @@ fn main() -> Result<()> {
                     "reverse" => settings.mix.speech[3] = true,
                     _ => anyhow::bail!("Unknown Mix effect: {name}"),
                 }
+            }
+        }
+        if let Some(names) = a.get(12) {
+            let mut style = max_headroom_effect::FreezeStyle::default();
+            for name in names.split(',') {
+                match name {
+                    "classic" if names == "classic" => {}
+                    "jitter" => style.jitter = true,
+                    "loop" => style.ping_pong = true,
+                    "zoom" => style.zoom = true,
+                    "glitch" => style.glitch = true,
+                    "audio" => style.audio = true,
+                    _ => anyhow::bail!("Unknown Freeze style: {name}"),
+                }
+            }
+            if settings.effect.is_none() {
+                settings.mix.freeze = style
+            } else {
+                ensure!(
+                    settings.effect == Some(max_headroom_effect::Effect::Freeze),
+                    "Expected freeze or mix"
+                );
+                settings.freeze = style
             }
         }
     }

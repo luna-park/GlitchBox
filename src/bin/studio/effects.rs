@@ -26,7 +26,11 @@ pub fn choose(
     frames: usize,
     mix: bool,
 ) -> Option<(Option<Effect>, usize)> {
-    let width = if current.is_none() { 156. } else { 262. };
+    let width = if current.is_none() || current == Some(Effect::Freeze) {
+        156.
+    } else {
+        262.
+    };
     let caption = if current.is_none() {
         "Mix"
     } else {
@@ -56,7 +60,7 @@ pub fn choose(
             (
                 Some(Effect::Freeze),
                 frames,
-                "Удержание последнего кадра с тишиной",
+                "Стоп-кадр с настраиваемыми движением и звуком",
             ),
             (
                 Some(Effect::Reverse),
@@ -94,6 +98,9 @@ pub fn settings(ui: &mut Ui, x: f32, s: &mut Settings) {
         s.effect = effect;
         s.micro_frames = frames;
     }
+    if s.effect == Some(Effect::Freeze) {
+        freeze_button(ui, x, &mut s.freeze, None);
+    }
     if s.effect.is_none() {
         let title = format!("Состав {}/5", s.mix.count());
         let response = ui.place(
@@ -129,6 +136,11 @@ fn mix_controls(ui: &mut Ui, s: &mut Settings) {
                 ui.selectable_value(&mut s.micro_frames, 2, "2 кадра");
             }
         });
+        if effect == Effect::Freeze && s.mix.speech[i] {
+            egui::CollapsingHeader::new(format!("Стиль Freeze ({}/5)", s.mix.freeze.count()))
+                .id_salt("mix-freeze")
+                .show(ui, |ui| freeze_controls(ui, &mut s.mix.freeze, None));
+        }
     }
     ui.separator();
     ui.strong("В паузах");
@@ -272,4 +284,57 @@ pub fn insert_panel(ui: &mut Ui, x: f32, s: &mut Settings) {
             "Длина видео не изменится"
         },
     );
+}
+use max_headroom_effect::FreezeStyle;
+pub fn freeze_button(ui: &mut Ui, x: f32, style: &mut FreezeStyle, frames: Option<usize>) {
+    let caption = format!("Стиль {}/5", style.count());
+    let r = ui.place(
+        rect(x + 162., 94., 100., 36.),
+        egui::Button::new(
+            RichText::new(caption)
+                .size(14.)
+                .color(color(Effect::Freeze)),
+        )
+        .fill(CONTROL)
+        .corner_radius(7)
+        .min_size(egui::vec2(100., 36.)),
+    );
+    egui::Popup::menu(&r)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(230.);
+            freeze_controls(ui, style, frames);
+            if ui.button("Готово").clicked() {
+                ui.close()
+            }
+        });
+}
+fn freeze_controls(ui: &mut Ui, style: &mut FreezeStyle, frames: Option<usize>) {
+    ui.horizontal(|ui| {
+        if ui
+            .button("Classic")
+            .on_hover_text("Неподвижный кадр и тишина")
+            .clicked()
+        {
+            *style = FreezeStyle::default();
+        }
+        if ui
+            .button("Сбой сигнала")
+            .on_hover_text("Jitter + Glitch + Audio")
+            .clicked()
+        {
+            *style = FreezeStyle::signal();
+        }
+    });
+    ui.separator();
+    ui.checkbox(&mut style.jitter, "Jitter / дрожание");
+    ui.checkbox(&mut style.ping_pong, "Loop / туда и обратно")
+        .on_hover_text("Последние три кадра двигаются туда и обратно. Звук включается отдельно.");
+    if style.ping_pong && frames.is_some_and(|n| n < 3) {
+        ui.colored_label(LIME, "Для Loop нужно минимум 3 кадра");
+    }
+    ui.checkbox(&mut style.zoom, "Zoom / приближение");
+    ui.checkbox(&mut style.glitch, "Glitch / сдвиг полос и RGB");
+    ui.checkbox(&mut style.audio, "Audio / петля голоса")
+        .on_hover_text("Повтор звучного отрезка до 32 мс");
 }

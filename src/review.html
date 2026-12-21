@@ -1,9 +1,9 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="ru">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>MaxHeadRoomEffect • Сравнение</title>
+<title>Max Headroom Effects • Сравнение</title>
 <style>
 *{box-sizing:border-box}
 :root{color-scheme:dark;--lime:#caf954;--line:#343638;--quiet:#aaafb4}
@@ -38,7 +38,7 @@ footer{flex-wrap:wrap}
 @media(max-width:850px){section{grid-template-columns:1fr}aside{height:210px}nav button{font-size:12px;padding:6px}b{display:block}header{flex-wrap:wrap}video{height:42vh}}
 </style>
 <main>
-<header><h1><span class="logo"></span>MaxHeadRoomEffect</h1><small id="meta"></small><a id="save" download>Сохранить MP4 ↓</a></header>
+<header><h1><span class="logo"></span>Max Headroom Effects</h1><small id="meta"></small><a id="save" download>Сохранить MP4 ↓</a></header>
 <nav aria-label="Алгоритм"></nav>
 <section>
 <video controls playsinline preload="auto"></video>
@@ -107,7 +107,7 @@ function choose(key){
  duration=plan.duration+events.reduce((a,e)=>a+extra(e),0);
  $('#error').textContent='';
  $('#save').href=key+'.mp4';
- $('#save').download='MaxHeadRoom-'+key+'.mp4';
+ $('#save').download='Max Headroom Effects-'+key+'.mp4';
  $('#label').textContent=key+' / '+names[key];
  $('#count').textContent=events.length;
  for(const button of $('nav').children)button.setAttribute('aria-pressed',String(button.dataset.mode===key));

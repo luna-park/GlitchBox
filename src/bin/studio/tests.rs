@@ -666,7 +666,7 @@ fn mixed_edit_project() {
     app.save_project(&file, false).unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&std::fs::read(&file).unwrap()).unwrap()["version"],
-        4
+        5
     );
     let mut restored = Studio::default();
     restored.open(file);
@@ -853,4 +853,94 @@ fn unified_mix_roundtrip() {
     let out = loaded.clip.as_ref().unwrap();
     assert_eq!(out.times.len(), frames);
     out.save(&folder.path().join("unified.mp4")).unwrap();
+}
+#[test]
+fn freeze_controls_can_be_combined_and_reset() {
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    click(&ctx, &mut app, 990., 111.);
+    press_label(&ctx, &mut app, "Freeze");
+    assert_eq!(app.settings.freeze.count(), 0);
+    click(&ctx, &mut app, 1060., 110.);
+    for name in [
+        "Jitter / дрожание",
+        "Loop / туда и обратно",
+        "Zoom / приближение",
+        "Glitch / сдвиг полос и RGB",
+        "Audio / петля голоса",
+    ] {
+        press_label(&ctx, &mut app, name);
+    }
+    assert_eq!(app.settings.freeze.count(), 5);
+    press_label(&ctx, &mut app, "Classic");
+    assert_eq!(app.settings.freeze.count(), 0);
+    press_label(&ctx, &mut app, "Сбой сигнала");
+    assert_eq!(
+        app.settings.freeze,
+        max_headroom_effect::FreezeStyle::signal()
+    );
+    press_label(&ctx, &mut app, "Готово");
+    assert_eq!(app.settings.mix.freeze, app.settings.freeze);
+}
+#[test]
+#[ignore = "Requires STUDIO_INPUT pointing at a short video with audio and FFmpeg"]
+fn freeze_block_roundtrip() {
+    let ctx = egui::Context::default();
+    let mut app = Studio::default();
+    app.open(std::env::var_os("STUDIO_INPUT").unwrap().into());
+    wait(&mut app);
+    let original = app.clip.as_ref().unwrap().times.len();
+    click(&ctx, &mut app, 770., 40.);
+    click(&ctx, &mut app, 350., 585.);
+    click(&ctx, &mut app, 940., 178.);
+    click(&ctx, &mut app, 990., 111.);
+    press_label(&ctx, &mut app, "Freeze");
+    click(&ctx, &mut app, 1070., 110.);
+    press_label(&ctx, &mut app, "Сбой сигнала");
+    press_label(&ctx, &mut app, "Loop / туда и обратно");
+    press_label(&ctx, &mut app, "Zoom / приближение");
+    press_label(&ctx, &mut app, "Готово");
+    let block = |app: &Studio| app.editor.as_ref().unwrap().blocks()[0];
+    let expected = block(&app);
+    assert_eq!(expected.freeze.count(), 5);
+    click(&ctx, &mut app, 920., 220.);
+    assert_eq!(block(&app).freeze.count(), 4);
+    click(&ctx, &mut app, 1070., 220.);
+    assert_eq!(block(&app), expected);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("style.mhr");
+    app.save_project(&path, false).unwrap();
+    let mut restored = Studio::default();
+    restored.open(path);
+    wait(&mut restored);
+    assert_eq!(block(&restored), expected);
+    click(&ctx, &mut restored, 980., 676.);
+    wait(&mut restored);
+    let c = restored.clip.as_ref().unwrap();
+    assert_eq!(
+        c.times.len(),
+        original + (expected.end - expected.start) * expected.copies,
+        "{}",
+        restored.status
+    );
+    assert_eq!(c.events[0].freeze, expected.freeze);
+    c.save(&dir.path().join("result.mp4")).unwrap();
+}
+#[test]
+fn mix_freeze_styles_stay_open() {
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    app.settings.effect = None;
+    click(&ctx, &mut app, 1070., 111.);
+    press_label(&ctx, &mut app, "Стиль Freeze (3/5)");
+    press_label(&ctx, &mut app, "Classic");
+    assert_eq!(app.settings.mix.freeze.count(), 0);
+    press_label(&ctx, &mut app, "Zoom / приближение");
+    assert!(app.settings.mix.freeze.zoom);
+    press_label(&ctx, &mut app, "Сбой сигнала");
+    assert_eq!(
+        app.settings.mix.freeze,
+        max_headroom_effect::FreezeStyle::signal()
+    );
+    assert_eq!(app.settings.freeze.count(), 0);
 }
