@@ -4,6 +4,8 @@ use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Block {
+    #[serde(default)]
+    pub effect: crate::Effect,
     pub start: usize,
     pub end: usize,
     pub copies: usize,
@@ -12,6 +14,7 @@ pub struct Block {
 impl From<&Event> for Block {
     fn from(e: &Event) -> Self {
         Self {
+            effect: e.effect,
             start: e.start,
             end: e.end,
             copies: e.copies,
@@ -23,13 +26,24 @@ fn assemble(t: &[f64], blocks: &[Block]) -> Result<Vec<Event>> {
     let mut prev = 0;
     let mut shift = 0.;
     let mut events = Vec::with_capacity(blocks.len());
-    for &Block { start, end, copies } in blocks {
+    for &Block {
+        start,
+        end,
+        copies,
+        effect,
+    } in blocks
+    {
         ensure!(
-            prev <= start && start < end && end < t.len() && (1..=5).contains(&copies),
+            prev <= start
+                && start < end
+                && end < t.len()
+                && (effect != crate::Effect::Micro || end - start <= 2)
+                && (1..=5).contains(&copies),
             "Проверьте границы и количество повторов"
         );
         let source_s = [t[start], t[end]];
         events.push(Event {
+            effect,
             start,
             end,
             copies,
@@ -37,7 +51,7 @@ fn assemble(t: &[f64], blocks: &[Block]) -> Result<Vec<Event>> {
             first_insert_s: t[end] + shift,
             reason: "manual".into(),
         });
-        shift += (t[end] - t[start]) * copies as f64;
+        shift += events.last().unwrap().added_seconds();
         prev = end;
     }
     Ok(events)
@@ -61,11 +75,13 @@ pub fn apply(job: &Job, input: &str, path: &Path, blocks: &[Block]) -> Result<Ve
 fn variable_pts_and_invalid_edits() {
     let t = [0., 0.04, 0.07, 0.11, 0.16, 0.2];
     let a = Block {
+        effect: Default::default(),
         start: 1,
         end: 3,
         copies: 3,
     };
     let b = Block {
+        effect: Default::default(),
         start: 3,
         end: 5,
         copies: 1,
@@ -163,16 +179,19 @@ mod tests {
             ..Default::default()
         };
         let left = Block {
+            effect: Default::default(),
             start: 156,
             end: 180,
             copies: 5,
         };
         let mid = Block {
+            effect: Default::default(),
             start: 185,
             end: 189,
             copies: 1,
         };
         let right = Block {
+            effect: Default::default(),
             start: 240,
             end: 255,
             copies: 4,
@@ -191,11 +210,13 @@ mod tests {
     fn touching_edges_and_seed() {
         let a = analysis();
         let left = Block {
+            effect: Default::default(),
             start: 2,
             end: 20,
             copies: 1,
         };
         let right = Block {
+            effect: Default::default(),
             start: 220,
             end: 222,
             copies: 2,

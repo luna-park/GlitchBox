@@ -1,6 +1,7 @@
+use super::effects;
 use super::{BG, Clip, LIME, MUTED, Sense, Ui, WHITE, button, clock, rect, text};
 use eframe::egui::{CursorIcon, Key, Rect};
-use max_headroom_effect::manual::Block;
+use max_headroom_effect::{Effect, manual::Block};
 
 #[derive(Default, Clone, PartialEq)]
 struct State {
@@ -94,7 +95,7 @@ impl Editor {
                     selected: None,
                 };
                 self.remember(old);
-                self.selection.message = format!("Заиканий в выделении: {count}");
+                self.selection.message = format!("Эффектов в выделении: {count}");
             }
             Ok(None) => self.selection.message = "Нет кандидатов. План сохранён".into(),
             Err(e) => self.selection.message = e.to_string(),
@@ -120,14 +121,32 @@ impl Editor {
             self.state.selected = Some(i);
             return;
         }
-        let end = frame(t, t[start] + 0.16).clamp(start + 1, limit);
+        let opts = self.selection.settings;
+        let effect = opts.effect.unwrap_or_else(|| {
+            Effect::ALL[(opts.seed as usize).wrapping_add(i) % Effect::ALL.len()]
+        });
+        let end = if effect == Effect::Micro {
+            (start + opts.micro_frames).min(limit)
+        } else {
+            frame(
+                t,
+                t[start]
+                    + if opts.millis == 0 {
+                        0.16
+                    } else {
+                        opts.millis as f64 / 1000.
+                    },
+            )
+            .clamp(start + 1, limit)
+        };
         let before = self.state.clone();
         self.state.blocks.insert(
             i,
             Block {
+                effect,
                 start,
                 end,
-                copies: 2,
+                copies: if opts.copies == 0 { 2 } else { opts.copies },
             },
         );
         self.state.selected = Some(i);
@@ -239,9 +258,9 @@ impl Editor {
                 rect(left, r.top(), (right - left).max(3.), r.height()),
                 2,
                 if active {
-                    LIME
+                    effects::color(b.effect)
                 } else {
-                    LIME.gamma_multiply(0.65)
+                    effects::color(b.effect).gamma_multiply(0.75)
                 },
             );
             if active {
@@ -278,7 +297,39 @@ impl Editor {
             Request::Continue => {}
         }
         let count = self.state.blocks.len();
-        text(ui, x, 110., 20., WHITE, format!("Монтаж  /  {count}"));
+        if let Some(i) = self
+            .state
+            .selected
+            .filter(|_| self.selection.range.is_none())
+        {
+            let b = self.state.blocks[i];
+            if let Some((Some(effect), frames)) =
+                effects::choose(ui, x, Some(b.effect), b.end - b.start, false)
+            {
+                let before = self.state.clone();
+                let limit = self
+                    .state
+                    .blocks
+                    .get(i + 1)
+                    .map_or(c.times.len() - 1, |b| b.start);
+                let prev = if i == 0 {
+                    0
+                } else {
+                    self.state.blocks[i - 1].end
+                };
+                let b = &mut self.state.blocks[i];
+                b.effect = effect;
+                if effect == Effect::Micro {
+                    b.start = b.end.saturating_sub(frames).max(prev);
+                    b.end = (b.start + frames).min(limit);
+                }
+                c.pause();
+                let _ = c.seek(c.times[b.start]);
+                self.remember(before);
+            }
+        } else {
+            effects::settings(ui, x, &mut self.selection.settings);
+        }
         text(
             ui,
             x,
@@ -286,9 +337,9 @@ impl Editor {
             14.,
             MUTED,
             if self.selection.armed {
-                "Протяните мышью по волне"
+                "Протяните мышью по волне".to_owned()
             } else {
-                "Shift + мышь для выделения"
+                format!("Блоков: {count}   /   Shift + мышь")
             },
         );
         if button(
@@ -376,7 +427,18 @@ impl Editor {
                     }
                 }
             }
-            text(ui, x, 420., 14., WHITE, "Копии");
+            text(
+                ui,
+                x,
+                420.,
+                14.,
+                WHITE,
+                if b.effect == Effect::Reverse {
+                    "Циклы"
+                } else {
+                    "Копии"
+                },
+            );
             for n in 1..=5 {
                 if button(
                     ui,
@@ -397,7 +459,7 @@ impl Editor {
             }
         } else {
             for (j, s) in [
-                "Щёлкните по зелёному блоку,",
+                "Щёлкните по цветному блоку,",
                 "чтобы выбрать его. Тяните за центр",
                 "для сдвига, за белые края для",
                 "изменения длины.",
@@ -437,6 +499,11 @@ impl State {
         let lo = if i == 0 { 0 } else { self.blocks[i - 1].end };
         let hi = self.blocks.get(i + 1).map_or(last, |b| b.start);
         let b = &mut self.blocks[i];
+        let (lo, hi) = if b.effect == Effect::Micro && !matches!(part, Part::Body) {
+            (lo.max(b.end.saturating_sub(2)), hi.min(b.start + 2))
+        } else {
+            (lo, hi)
+        };
         match part {
             Part::Start => b.start = b.start.saturating_add_signed(delta).clamp(lo, b.end - 1),
             Part::End => b.end = b.end.saturating_add_signed(delta).clamp(b.start + 1, hi),

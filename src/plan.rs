@@ -1,8 +1,9 @@
-use crate::model::Signals;
+use crate::{Effect, model::Signals};
 use serde::Serialize;
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Event {
+    pub effect: Effect,
     pub start: usize,
     pub end: usize,
     pub copies: usize,
@@ -68,15 +69,28 @@ fn random(seed: &mut u64) -> u64 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub struct Settings {
+    /// None selects a seeded mixture. Legacy documents always use Stutter.
+    #[serde(default = "default_effect")]
+    pub effect: Option<Effect>,
+    #[serde(default = "default_frames")]
+    pub micro_frames: usize,
     pub mode: char,
     pub interval: u32,
     pub copies: usize,
     pub millis: u32,
     pub seed: u64,
 }
+fn default_effect() -> Option<Effect> {
+    Some(Effect::Stutter)
+}
+fn default_frames() -> usize {
+    2
+}
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            effect: default_effect(),
+            micro_frames: default_frames(),
             mode: 'D',
             interval: 4,
             copies: 0,
@@ -90,9 +104,10 @@ impl Settings {
         anyhow::ensure!(
             ('A'..='E').contains(&self.mode)
                 && (2..=12).contains(&self.interval)
+                && (1..=2).contains(&self.micro_frames)
                 && self.copies <= 5
                 && (self.millis == 0 || (80..=250).contains(&self.millis)),
-            "Настройки: A-E, интервал 2-12 с, копии 1-5, длина 80-250 мс (0 для авто)"
+            "Настройки: A-E, интервал 2-12 с, копии 1-5, длина 80-250 мс (0 для авто), Micro 1-2 кадра"
         );
         Ok(())
     }
@@ -117,7 +132,16 @@ pub(super) fn plan_between(
     let slots = ((duration / settings.interval as f64).round() as usize).max(1);
     let mut offset = 0.;
     let mut events = vec![];
+    // Independent RNG keeps candidate positions stable when switching effects.
+    let mut mix_seed = seed ^ 0x7f4a7c15;
+    let mut order = Effect::ALL;
     for slot in 0..slots {
+        if settings.effect.is_none() && events.len().is_multiple_of(4) {
+            for i in (1..order.len()).rev() {
+                order.swap(i, (random(&mut mix_seed) % (i + 1) as u64) as usize);
+            }
+        }
+        let effect = settings.effect.unwrap_or(order[events.len() % 4]);
         let target = 0.12 + 0.02 * ((random(&mut seed) * 6) >> 48) as f64;
         let copies = 2 + (random(&mut seed) >> 47) as usize;
         let copies = if settings.copies == 0 {
@@ -177,18 +201,41 @@ pub(super) fn plan_between(
                 Some((
                     score + 0.05 * jitter,
                     Event {
+                        effect,
                         start,
                         end,
                         copies,
-                        source_s: [a, b],
+                        source_s: [t[start], b],
                         first_insert_s: b + offset,
                         reason,
                     },
                 ))
             })
             .max_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, e)) = best {
-            offset += (e.source_s[1] - e.source_s[0]) * copies as f64;
+        if let Some((_, mut e)) = best {
+            // Score the syllable in context before reducing it to a micro-repeat.
+            if effect == Effect::Micro {
+                let n = settings.micro_frames.min(e.end - e.start);
+                let last_start = e.end - n;
+                let level = |i: usize| {
+                    let lo = ((t[i] * 50.).floor() as usize).min(s.rms.len());
+                    let hi = ((t[i + n] * 50.).ceil() as usize).min(s.rms.len());
+                    mean(&s.rms[lo..hi])
+                };
+                e.start = if mode == 'D' {
+                    let i = (e.start..=last_start)
+                        .max_by(|&a, &b| level(a).total_cmp(&level(b)))
+                        .unwrap();
+                    e.reason.push_str(&format!(" micro_rms={:.4}", level(i)));
+                    i
+                } else {
+                    last_start
+                };
+                e.end = e.start + n;
+                e.source_s = [t[e.start], t[e.end]];
+                e.first_insert_s = t[e.end] + offset;
+            }
+            offset += e.added_seconds();
             events.push(e);
         }
     }
@@ -209,6 +256,7 @@ fn manual_settings_respect_frame_boundaries() {
         millis: 160,
         interval: 2,
         seed: 71,
+        ..Default::default()
     };
     for (ms, frames) in [(80, 3), (160, 5), (250, 7)] {
         opts.millis = ms;
@@ -222,4 +270,51 @@ fn manual_settings_respect_frame_boundaries() {
     }
     opts.interval = 0;
     assert!(opts.validate().is_err());
+}
+#[test]
+fn micro_uses_voiced_frames_before_a_pause() {
+    let s = Signals {
+        vad: vec![0.9; 7],
+        poses: vec![3; 10],
+        curves: vec![[0.1; 3]; 10],
+        rms: vec![0.2, 0.2, 0.08, 0.08, 0., 0., 0., 0., 0., 0.],
+    };
+    let t = [0., 0.04, 0.08, 0.12, 0.16, 0.2];
+    let settings = Settings {
+        effect: Some(Effect::Micro),
+        micro_frames: 1,
+        millis: 200,
+        ..Default::default()
+    };
+    let p = plan(&s, &t, settings);
+    assert_eq!((p[0].start, p[0].end), (0, 1));
+}
+#[test]
+fn seeded_mix_preserves_full_groups_and_offsets() {
+    let s = Signals {
+        vad: vec![],
+        poses: vec![],
+        curves: vec![],
+        rms: vec![],
+    };
+    let t: Vec<_> = (0..=800).map(|i| i as f64 / 25.).collect();
+    let settings = Settings {
+        effect: None,
+        mode: 'E',
+        ..Default::default()
+    };
+    let events = plan(&s, &t, settings);
+    assert_eq!(events, plan(&s, &t, settings));
+    assert_eq!(events.len(), 8);
+    let mut shift = 0.;
+    for group in events.chunks(4) {
+        for effect in Effect::ALL {
+            assert!(group.iter().any(|e| e.effect == effect))
+        }
+        for e in group {
+            assert_eq!(e.first_insert_s, t[e.end] + shift);
+            let passes = if e.effect == Effect::Reverse { 2 } else { 1 };
+            shift += (t[e.end] - t[e.start]) * (passes * e.copies) as f64;
+        }
+    }
 }

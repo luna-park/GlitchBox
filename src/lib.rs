@@ -1,3 +1,5 @@
+mod effect;
+pub use effect::Effect;
 mod job;
 pub mod manual;
 mod model;
@@ -94,16 +96,32 @@ fn audio(delta: f64, duration: f64) -> String {
     )
 }
 
-fn spans(events: &[Event], frames: usize) -> Vec<(usize, usize)> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Playback {
+    Forward,
+    Backward,
+    Hold,
+}
+fn spans(events: &[Event], frames: usize) -> Vec<(usize, usize, Playback)> {
     let mut parts = vec![];
     let mut prev = 0;
     for e in events {
-        parts.push((prev, e.end));
-        parts.extend(std::iter::repeat_n((e.start, e.end), e.copies));
+        parts.push((prev, e.end, Playback::Forward));
+        for _ in 0..e.copies {
+            if e.effect == Effect::Reverse {
+                parts.push((e.start, e.end, Playback::Backward))
+            }
+            let playback = if e.effect == Effect::Freeze {
+                Playback::Hold
+            } else {
+                Playback::Forward
+            };
+            parts.push((e.start, e.end, playback));
+        }
         prev = e.end;
     }
     if prev < frames {
-        parts.push((prev, frames))
+        parts.push((prev, frames, Playback::Forward))
     }
     parts
 }
@@ -125,11 +143,23 @@ fn render(
         labels("a")
     );
     let mut pairs = String::new();
-    for (i, &(l, r)) in parts.iter().enumerate() {
+    for (i, &(l, r, playback)) in parts.iter().enumerate() {
         let start = (t[l] * 48000.).round();
         let end = (t[r] * 48000.).round();
+        let (video, audio) = match playback {
+            Playback::Forward => (String::new(), ""),
+            Playback::Backward => (",reverse".into(), ",areverse"),
+            Playback::Hold => (
+                format!(
+                    ",trim=start_frame={},loop=loop={}:size=1:start=0",
+                    r - l - 1,
+                    r - l - 1
+                ),
+                ",volume=0",
+            ),
+        };
         graph += &format!(
-            "[v{i}]trim=start_frame={l}:end_frame={r},setpts=PTS-STARTPTS[V{i}];[a{i}]atrim=start_sample={start}:end_sample={end},asetpts=PTS-STARTPTS"
+            "[v{i}]trim=start_frame={l}:end_frame={r}{video},setpts=PTS-STARTPTS[V{i}];[a{i}]atrim=start_sample={start}:end_sample={end}{audio},asetpts=PTS-STARTPTS"
         );
         if i > 0 {
             graph += ",afade=t=in:d=0.002";
@@ -263,6 +293,7 @@ mod tests {
     #[test]
     fn insertion_and_resume() {
         let e = Event {
+            effect: Effect::Stutter,
             start: 50,
             end: 54,
             copies: 2,
@@ -271,8 +302,11 @@ mod tests {
             reason: String::new(),
         };
         let p = spans(&[e], 250);
-        assert_eq!(p, [(0, 54), (50, 54), (50, 54), (54, 250)]);
-        assert_eq!(p.iter().map(|(a, b)| b - a).sum::<usize>(), 258);
+        assert_eq!(
+            p.iter().map(|&(a, b, _)| (a, b)).collect::<Vec<_>>(),
+            [(0, 54), (50, 54), (50, 54), (54, 250)]
+        );
+        assert_eq!(p.iter().map(|(a, b, _)| b - a).sum::<usize>(), 258);
     }
     #[test]
     fn seeded_control_on_irregular_pts() {

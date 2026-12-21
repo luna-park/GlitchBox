@@ -60,7 +60,7 @@ pub(super) fn is_project(path: &Path) -> bool {
 impl Project {
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == 1,
+            matches!(self.version, 1 | 2),
             "Неподдерживаемая версия проекта: {}",
             self.version
         );
@@ -90,6 +90,7 @@ impl Project {
                 last <= b.start
                     && b.start < b.end
                     && b.end <= self.frames
+                    && (b.effect != max_headroom_effect::Effect::Micro || b.end - b.start <= 2)
                     && (1..=5).contains(&b.copies),
                 "Некорректные блоки проекта"
             );
@@ -194,7 +195,7 @@ impl Studio {
                 .map(|_| clip.events.iter().map(Block::from).collect())
         });
         let p = Project {
-            version: 1,
+            version: 2,
             source,
             sha256: src.sha256.clone(),
             frames: src.times.len() - 1,
@@ -322,6 +323,7 @@ mod tests {
             settings: Settings::default(),
             cursor: 0.1,
             blocks: Some(vec![Block {
+                effect: Default::default(),
                 start: 1,
                 end: 3,
                 copies: 2,
@@ -334,10 +336,11 @@ mod tests {
     fn invalid_project_data() {
         let mut p = sample();
         p.validate().unwrap();
-        p.version = 2;
+        p.version = 3;
         assert!(p.validate().is_err());
         p = sample();
         p.blocks.as_mut().unwrap().push(Block {
+            effect: Default::default(),
             start: 2,
             end: 6,
             copies: 1,

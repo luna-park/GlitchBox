@@ -582,3 +582,94 @@ fn recent_menu_protects_edits() {
     assert_eq!(app.settings, Settings::default());
     assert_eq!(app.recent.entries.len(), 2);
 }
+#[test]
+fn effect_menu_and_legacy_settings() {
+    use max_headroom_effect::Effect;
+    let settings: Settings =
+        serde_json::from_str(r#"{"mode":"D","interval":4,"copies":0,"millis":0,"seed":42}"#)
+            .unwrap();
+    assert_eq!(settings, Settings::default());
+    let block: max_headroom_effect::manual::Block =
+        serde_json::from_str(r#"{"start":10,"end":13,"copies":2}"#).unwrap();
+    assert_eq!(block.effect, Effect::Stutter);
+    let ctx = egui::Context::default();
+    let mut app = Studio::default();
+    for (label, effect) in [
+        ("Freeze", Some(Effect::Freeze)),
+        ("Micro Stutter / 1 кадр", Some(Effect::Micro)),
+        ("Mix / все эффекты", None),
+    ] {
+        click(&ctx, &mut app, 990., 111.);
+        press_label(&ctx, &mut app, label);
+        assert_eq!(app.settings.effect, effect);
+    }
+    assert_eq!(app.settings.micro_frames, 1);
+}
+
+#[test]
+#[ignore = "Requires STUDIO_INPUT pointing at a short video with audio and FFmpeg"]
+fn mixed_edit_project() {
+    use max_headroom_effect::{Effect, manual::Block};
+    let ctx = egui::Context::default();
+    let mut app = Studio::default();
+    app.open(std::env::var_os("STUDIO_INPUT").unwrap().into());
+    wait(&mut app);
+    let original = app.clip.as_ref().unwrap().times.len();
+    click(&ctx, &mut app, 770., 40.);
+    for (x, label) in [
+        (105., "Stutter"),
+        (255., "Micro Stutter / 1 кадр"),
+        (405., "Freeze"),
+        (625., "Reverse"),
+    ] {
+        click(&ctx, &mut app, x, 583.);
+        click(&ctx, &mut app, 950., 175.);
+        click(&ctx, &mut app, 990., 111.);
+        press_label(&ctx, &mut app, label);
+    }
+    let blocks = app.editor.as_ref().unwrap().blocks();
+    assert_eq!(
+        blocks.iter().map(|b| b.effect).collect::<Vec<_>>(),
+        Effect::ALL
+    );
+    assert_eq!(blocks[1].end - blocks[1].start, 1);
+    click(&ctx, &mut app, 900., 220.);
+    assert_eq!(
+        app.editor.as_ref().unwrap().blocks()[3].effect,
+        Effect::Stutter
+    );
+    click(&ctx, &mut app, 1060., 220.);
+    assert_eq!(app.editor.as_ref().unwrap().blocks(), blocks);
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("mix.mhr");
+    app.save_project(&file, false).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&file).unwrap()).unwrap()["version"],
+        2
+    );
+    let mut restored = Studio::default();
+    restored.open(file);
+    wait(&mut restored);
+    assert_eq!(restored.editor.as_ref().unwrap().blocks(), blocks);
+    click(&ctx, &mut restored, 980., 676.);
+    wait(&mut restored);
+    let c = restored.clip.as_mut().unwrap();
+    assert_eq!(
+        c.events.iter().map(Block::from).collect::<Vec<_>>(),
+        blocks,
+        "{}",
+        restored.status
+    );
+    let added = blocks
+        .iter()
+        .map(|b| (b.end - b.start) * b.copies * b.effect.passes())
+        .sum::<usize>();
+    assert_eq!(c.times.len(), original + added);
+    let rev = &c.events[3];
+    c.pos = rev.first_insert_s + 0.01;
+    assert!((c.source_position() - (rev.source_s[1] - 0.01)).abs() < 0.00001);
+    let freeze = &c.events[2];
+    c.pos = freeze.first_insert_s + 0.01;
+    assert!((c.source_position() - freeze.source_s[1]).abs() < 0.00001);
+    c.save(&folder.path().join("mix.mp4")).unwrap();
+}

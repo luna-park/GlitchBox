@@ -37,16 +37,15 @@ impl Clip {
         let mut pos = self.pos;
         let mut offset = 0.;
         for e in &self.events {
-            let width = e.source_s[1] - e.source_s[0];
             if self.pos < e.first_insert_s {
                 break;
             }
-            if self.pos < e.first_insert_s + width * e.copies as f64 {
-                pos = e.source_s[0] + (self.pos - e.first_insert_s) % width;
+            if self.pos < e.first_insert_s + e.added_seconds() {
+                pos = e.source_at(self.pos - e.first_insert_s);
                 offset = 0.;
                 break;
             }
-            offset += width * e.copies as f64;
+            offset += e.added_seconds();
         }
 
         pos - offset

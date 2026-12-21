@@ -54,3 +54,54 @@ for case, expr, duration in [("markers", "if(eq(mod(n,1920),480),0.9,0)", "16"),
     drift = (peaks-480)/48 - np.array([float(f["best_effort_timestamp_time"]) for f in pts])*1000
     print(len(ids), "frames, max drift ms", abs(drift).max(), "first/middle/last", drift[[0,len(ids)//2,-1]])
     assert abs(drift).max() < 1
+
+# A mixed plan must reproduce each frame and its corresponding audio operation.
+def verify_effects(mode, micro_frames, copies):
+    folder = d / (mode + str(micro_frames))
+    sp.check_call([exe, "generate", d/"markers.mp4", folder, "42", "E", "4",
+                   str(copies), "160", mode, str(micro_frames)])
+    events = json.loads((folder/"plan.json").read_text())["variants"]["E"]
+    kinds = {e["effect"] for e in events}
+    assert kinds == ({"stutter", "reverse", "freeze", "micro"} if mode == "mix" else {mode})
+    ids, pulses = [], []
+    last = 0
+    for event in events:
+        start, end = event["start"], event["end"]
+        append = list(range(start, end))
+        kind = event["effect"]
+        assert len(append) == (micro_frames if kind == "micro" else 4)
+        ids.extend(range(last, end))
+        pulses.extend([480]*(end-last))
+        assert abs(len(ids)/25 - event["first_insert_s"]) < 1e-5
+        for _ in range(copies):
+            if kind == "reverse":
+                ids.extend(reversed(append))
+                pulses.extend([1919-480]*len(append))
+            if kind == "freeze":
+                ids.extend([end-1]*len(append))
+                pulses.extend([-1]*len(append))
+            else:
+                ids.extend(append)
+                pulses.extend([480]*len(append))
+        last = end
+    ids.extend(range(last, len(idx)))
+    pulses.extend([480]*(len(idx)-last))
+    out = folder/"E.mp4"
+    raw = ff("-i", out, "-fps_mode", "passthrough", "-pix_fmt", "gray", "-f", "rawvideo", "-")
+    bars = np.frombuffer(raw, "u1").reshape(-1, 64, 144)[:, 32, 8::16] > 128
+    np.testing.assert_array_equal(bars @ (1 << np.arange(9)), ids)
+    pts = json.loads(sp.check_output(["ffprobe", "-v", "error", "-select_streams", "v",
+        "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", out]))["frames"]
+    np.testing.assert_allclose([float(f["best_effort_timestamp_time"]) for f in pts],
+                               np.arange(len(ids))/25, atol=1e-5)
+    pcm = np.abs(np.frombuffer(ff("-i", out, "-f", "f32le", "-"), "<f4"))
+    sound = pcm[:len(ids)*1920].reshape(-1, 1920)
+    actual = np.where(sound.max(axis=1) > 0.1, sound.argmax(axis=1), -1)
+    np.testing.assert_array_equal(actual, pulses)
+    print(mode, len(ids), "frames and audio markers OK")
+
+
+verify_effects("mix", 2, 2)
+verify_effects("micro", 1, 3)
+verify_effects("reverse", 2, 1)
+verify_effects("freeze", 2, 3)

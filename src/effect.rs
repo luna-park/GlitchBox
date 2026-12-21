@@ -1,0 +1,43 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    #[default]
+    Stutter,
+    Micro,
+    Freeze,
+    Reverse,
+}
+impl Effect {
+    pub const ALL: [Effect; 4] = [Self::Stutter, Self::Micro, Self::Freeze, Self::Reverse];
+    pub fn passes(self) -> usize {
+        if self == Self::Reverse { 2 } else { 1 }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stutter => "Stutter",
+            Self::Micro => "Micro Stutter",
+            Self::Freeze => "Freeze",
+            Self::Reverse => "Reverse",
+        }
+    }
+}
+
+impl crate::Event {
+    pub fn added_seconds(&self) -> f64 {
+        (self.source_s[1] - self.source_s[0]) * (self.copies * self.effect.passes()) as f64
+    }
+    // The result cursor can be inside an inserted copy, including its return leg.
+    pub fn source_at(&self, elapsed: f64) -> f64 {
+        let [a, b] = self.source_s;
+        let width = b - a;
+        let phase = elapsed % (width * self.effect.passes() as f64);
+        match self.effect {
+            Effect::Freeze => (b - 0.000001).max(a),
+            Effect::Reverse if phase < width => (b - phase - 0.000001).max(a),
+            Effect::Reverse => a + (phase - width),
+            _ => a + phase,
+        }
+    }
+}
