@@ -583,6 +583,27 @@ fn recent_menu_protects_edits() {
     assert_eq!(app.recent.entries.len(), 2);
 }
 #[test]
+fn mix_is_first_in_effect_menu() {
+    let ctx = egui::Context::default();
+    let mut app = Studio::default();
+    click(&ctx, &mut app, 990., 111.);
+    let mut last = 0.;
+    for name in [
+        "Mix / все эффекты",
+        "Stutter",
+        "Micro Stutter / 1 кадр",
+        "Micro Stutter / 2 кадра",
+        "Freeze",
+        "Reverse",
+        "Random Insert",
+    ] {
+        let y = find_label(&ctx, &mut app, name).y;
+        assert!(y > last, "{name}");
+        last = y;
+    }
+}
+
+#[test]
 fn effect_menu_and_legacy_settings() {
     use max_headroom_effect::Effect;
     let settings: Settings =

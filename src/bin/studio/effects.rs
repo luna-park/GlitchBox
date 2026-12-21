@@ -45,6 +45,7 @@ pub fn choose(
     egui::Popup::menu(&response).show(|ui| {
         ui.set_min_width(242.);
         for (kind, len, desc) in [
+            (None, frames, "Эффекты на речи и вставки в паузах"),
             (Some(Effect::Stutter), frames, "Повтор картинки и звука"),
             (Some(Effect::Micro), 1, "Дребезжание одного кадра со звуком"),
             (
@@ -62,7 +63,6 @@ pub fn choose(
                 frames,
                 "Видео и звук назад, затем вперёд",
             ),
-            (None, frames, "Эффекты на речи и вставки в паузах"),
             (
                 Some(Effect::Insert(Default::default())),
                 frames,
