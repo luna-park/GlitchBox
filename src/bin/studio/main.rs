@@ -78,6 +78,7 @@ struct Work {
     handle: thread::JoinHandle<Result<Done>>,
 }
 struct Studio {
+    logo: Option<egui::TextureHandle>,
     recent: recent::Recent,
     pending: Option<menu::Action>,
     closing: bool,
@@ -103,6 +104,7 @@ fn default_mix() -> Settings {
 impl Default for Studio {
     fn default() -> Self {
         Self {
+            logo: None,
             recent: Default::default(),
             pending: None,
             closing: false,
@@ -595,12 +597,22 @@ impl Studio {
         let (w, h) = (size.x, size.y);
         let idle = self.work.is_none() && self.editor.is_none();
         ui.painter().rect_filled(ui.max_rect(), 0, BG);
-        for i in 0..3 {
-            ui.painter()
-                .rect_filled(rect(20. + i as f32 * 8., 26., 5., 23.), 1, LIME);
-        }
-        text(ui, 54., 27., 21., WHITE, APP_NAME);
-        text(ui, 54., 53., 14., LIME, "luna-park discoteque");
+        let logo = self.logo.get_or_insert_with(|| {
+            let pixels = app_icon(48);
+            ui.ctx().load_texture(
+                "tv",
+                egui::ColorImage::from_rgba_unmultiplied([48, 48], &pixels.rgba),
+                egui::TextureOptions::LINEAR,
+            )
+        });
+        ui.painter().image(
+            logo.id(),
+            rect(14., 14., 48., 48.),
+            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+            WHITE,
+        );
+        text(ui, 70., 27., 21., WHITE, APP_NAME);
+        text(ui, 70., 53., 14., LIME, "luna-park discoteque");
         self.project_bar(ui, w);
         if self.pending.is_some() {
             ui.disable();
@@ -705,9 +717,22 @@ impl Studio {
         }
     }
 }
+fn app_icon(size: u32) -> egui::IconData {
+    let pixels = image::load_from_memory(include_bytes!("../../../assets/brand/tv.png"))
+        .expect("embedded TV icon")
+        .resize_exact(size, size, image::imageops::FilterType::Lanczos3)
+        .into_rgba8();
+    egui::IconData {
+        width: size,
+        height: size,
+        rgba: pixels.into_raw(),
+    }
+}
+
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(app_icon(32))
             .with_title(format!("{APP_NAME} v{}", env!("CARGO_PKG_VERSION")))
             .with_inner_size([1160., 740.])
             .with_min_inner_size([930., 630.])

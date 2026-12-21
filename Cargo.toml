@@ -1,6 +1,6 @@
 [package]
 name = "max-headroom-effect"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 authors = ["luna-park discoteque"]
 repository = "https://github.com/luna-park/MaxHeadRoomEffect"
@@ -16,5 +16,5 @@ eframe = { version = "0.36.2", default-features = false, features = ["default_fo
 rfd = "0.17"
 rodio = { version = "0.21.1", default-features = false, features = ["playback"] }
 tempfile = "3"
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 sha2 = "0.10"
