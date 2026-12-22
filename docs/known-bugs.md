@@ -54,8 +54,8 @@
 | 004 | `13ec802` | `make check-media` с STUDIO_INPUT проверяет размер и чтение черновика |
 | 005 | `223dad0` | STUDIO_INPUT проверяет защиту записи. Отдельно `apply_saved_mix` проверяет применение сохранённых блоков. Сообщение о том, что после открытия Mix остались одни вставки, не воспроизведено |
 | 006 | `223dad0` | `make check` проверяет сброс и начальное состояние без запуска окна |
-| 007 | локально 0.7.0 | [smoke](../scripts/build_portable.py) прошёл на preview с переносом, повторным открытием, историей и именем экспорта |
-| 008 | локально 0.8.0 | [datamosh_scene_cut и visual_render_roundtrip](../src/bin/studio/tests.rs), сравнение отдельных кадров одного монтажа |
-| 009 | локально 0.8.0 | [apply_saved_mix и project_roundtrip](../src/bin/studio/tests.rs) проверяют готовый результат, экспорт, курсор и возврат в монтаж |
-| 010 | локально 0.8.0 | [same_datamosh_for_style_and_filter](../src/bin/studio/tests.rs) сравнивает хеши декодированных кадров видео и звука с Audio, Zoom и обычной остановкой, обе силы и одновременное включение |
-| 011 | локально 0.8.0 | [random_freeze_preserves_audio_without_changing_visuals и проверка 64 масок](../src/freeze.rs), [генерация Freeze и Mix](../src/plan.rs) |
+| 007 | `fd83ca8` | [smoke](../scripts/build_portable.py) прошёл на preview с переносом, повторным открытием, историей и именем экспорта |
+| 008 | `0dc43e7` | [datamosh_scene_cut и visual_render_roundtrip](../src/bin/studio/tests.rs), сравнение отдельных кадров одного монтажа |
+| 009 | `0dc43e7` | [apply_saved_mix и project_roundtrip](../src/bin/studio/tests.rs) проверяют готовый результат, экспорт, курсор и возврат в монтаж |
+| 010 | `0dc43e7` | [same_datamosh_for_style_and_filter](../src/bin/studio/tests.rs) сравнивает хеши декодированных кадров видео и звука с Audio, Zoom и обычной остановкой, обе силы и одновременное включение |
+| 011 | `0dc43e7` | [random_freeze_preserves_audio_without_changing_visuals и проверка 64 масок](../src/freeze.rs), [генерация Freeze и Mix](../src/plan.rs) |
