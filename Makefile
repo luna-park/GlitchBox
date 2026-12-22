@@ -9,7 +9,7 @@ help:
 	@echo make run-debug   - Start the debug editor
 	@echo make build       - Build the release editor
 	@echo make check       - Run project checks
-	@echo make check-media - Run tests with external videos and a saved project
+	@echo make check-media - Run all media tests or select GROUP=freeze, visuals, project, export, edit, insert or player
 	@echo make portable-check - Build and verify a preview ZIP
 	@echo make portable    - Build and test the Windows x64 ZIP (GUI and CLI)
 	@echo Optional video: make run VIDEO="C:\Videos\example clip.mp4"
@@ -24,7 +24,7 @@ build:
 	cargo build --locked --release --bin studio
 
 check-media:
-	python -B scripts/check_media.py
+	python -B scripts/check_media.py$(if $(filter command,$(origin GROUP)), --group "$(GROUP)")
 
 portable-check:
 	python -B scripts/build_portable.py --preview

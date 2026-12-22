@@ -1,15 +1,23 @@
 """Run from the project root after check.ps1. Requires numpy, ffmpeg and ffprobe."""
+import argparse
 import json
 import subprocess as sp
+import sys
 import tempfile
 from pathlib import Path
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"scripts"))
+from qa_cli import resolve_cli
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--cli", type=Path)
+exe = resolve_cli("debug", parser.parse_args().cli)
 
 root = Path(__file__).parent / "runs"
 root.mkdir(exist_ok=True)
 d = Path(tempfile.mkdtemp(dir=root))
 print(d, flush=True)
-exe = Path("target/debug/glitchbox-cli.exe")
 
 
 def ff(*args, data=None):
