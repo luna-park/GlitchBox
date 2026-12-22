@@ -1,5 +1,7 @@
 use super::*;
 
+mod regressions;
+
 pub(super) fn click(ctx: &egui::Context, app: &mut Studio, x: f32, y: f32) {
     let pos = pos2(x, y);
     for state in [None, Some(true), Some(false)] {

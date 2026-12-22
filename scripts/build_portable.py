@@ -10,6 +10,8 @@ import time
 import tempfile
 import zipfile
 
+import portable_checks as checks
+
 # Build path remapping, CRT discovery and notice collection adapted from
 # Cartoon Lip Sync 66ae85e. See LICENSE-CartoonLipSync.
 ROOT = Path(__file__).resolve().parents[1]
@@ -217,9 +219,8 @@ def assemble(folder, meta, revision, kind):
                  "DirectML-LICENSE.txt", "DirectML-ThirdPartyNotices.txt", "Components.txt"):
         put(ROOT/"licenses"/name, "licenses/"+name)
     package_notices(folder, packages, put)
-    put(ROOT/"README-portable.md", "README.md")
-    for guide in ("editor.md", "cli.md"):
-        put(ROOT/"docs"/guide, "docs/"+guide)
+    for dest, src in checks.GUIDES.items():
+        put(ROOT/src, dest)
     files = {f.relative_to(folder).as_posix(): digest(f)
              for f in sorted(folder.rglob("*")) if f.is_file()}
     manifest = dict(version=version, platform=TARGET, git=revision, portable=True, kind=kind,
@@ -353,36 +354,51 @@ def main():
     preview = parser.parse_args().preview
     revision = git_state()
     require(preview or not revision["dirty"], "Commit changes or use make portable-check")
+    inputs = checks.snapshot(ROOT) if preview else None
     package, = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--offline", "--format-version", "1"],
         cwd=ROOT))["packages"]
     version = package["version"]
+    guides = checks.check_docs(ROOT, version)
     suffix = "-preview" if preview else ""
     name = f"GlitchBox-{version}-win64{suffix}.zip"
     dest = OUTPUT/name
     checksum = OUTPUT/(name+".sha256")
     require(not dest.exists() and not checksum.exists(),
             "Archive already exists, use a new GLITCHBOX_RELEASE_DIR")
+    report = OUTPUT/(name+".inputs.json")
+    require(not preview or not report.exists(), "Preview inventory already exists")
     meta = build()
     OUTPUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="package-", dir=BUILD) as tmp:
         folder = Path(tmp)/"stage"/"GlitchBox"
         manifest = assemble(folder, meta, revision, "preview" if preview else "release")
         require(manifest["version"] == version, "Version changed during build")
+        checks.check_bundle(guides, lambda f: (folder/f).read_bytes(), set(manifest["files"]))
         archive = Path(tmp)/name
         with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
             for path in sorted(folder.rglob("*")):
                 if path.is_file():
                     z.write(path, path.relative_to(folder.parent).as_posix())
+        with zipfile.ZipFile(archive) as packed:
+            checks.check_bundle(guides, lambda f: packed.read("GlitchBox/" + f),
+                                {f.removeprefix("GlitchBox/") for f in packed.namelist()})
         with tempfile.TemporaryDirectory(prefix="glitchbox-") as work:
             verify(archive, manifest, Path(work).resolve())
         require(git_state() == revision, "Revision changed during build")
+        if preview:
+            checks.verify_snapshot(ROOT, inputs)
         with dest.open("xb") as target, archive.open("rb") as src:
             shutil.copyfileobj(src, target)
         sha = digest(archive)
         require(digest(dest) == sha, "Output copy mismatch")
         with checksum.open("x", encoding="ascii") as f:
             f.write(f"{sha}  {name}\n")
+        if preview:
+            with report.open("x", encoding="utf-8") as f:
+                json.dump(dict(git=revision, version=version, archive_sha256=sha, inputs=inputs),
+                          f, sort_keys=True, indent=2)
+            print(f"Local preview inventory: {report}")
         print(f"{dest} ({dest.stat().st_size} bytes)\nSHA-256 {sha}")
 
 

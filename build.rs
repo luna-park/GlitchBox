@@ -23,6 +23,12 @@ fn resource_compiler() -> PathBuf {
 }
 
 fn main() {
+    // The compatibility tests also run on the 0.x tree, before the editor
+    // relabelled A/D and added Shift selection on rendered clips.
+    println!("cargo:rustc-check-cfg=cfg(studio_v1)");
+    if env::var("CARGO_PKG_VERSION_MAJOR").unwrap() != "0" {
+        println!("cargo:rustc-cfg=studio_v1");
+    }
     println!("cargo:rerun-if-changed=assets/brand/tv.ico");
     println!("cargo:rerun-if-env-changed=RC");
     println!("cargo:rerun-if-env-changed=WindowsSdkDir");

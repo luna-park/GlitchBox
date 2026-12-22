@@ -2,9 +2,10 @@ SHELL := cmd.exe
 .SHELLFLAGS := /d /c
 .DEFAULT_GOAL := help
 
-.PHONY: help run run-debug build check portable check-media portable-check
+.PHONY: help run run-debug build check portable check-media portable-check check-sandbox
 
 help:
+	@echo make check-sandbox ZIP=archive.zip REPORTS=tasks/qa/sandbox - Test a trusted ZIP offline
 	@echo make run         - Start the release editor
 	@echo make run-debug   - Start the debug editor
 	@echo make build       - Build the release editor
@@ -25,6 +26,11 @@ build:
 
 check-media:
 	python -B scripts/check_media.py
+
+check-sandbox:
+	$(if $(strip $(ZIP)),,$(error Set ZIP to a trusted archive))
+	$(if $(strip $(REPORTS)),,$(error Set REPORTS to a task directory))
+	python -B scripts/check_sandbox.py "$(ZIP)" --reports "$(REPORTS)" $(if $(filter 1,$(DISABLE_VGPU)),--disable-vgpu)
 
 portable-check:
 	python -B scripts/build_portable.py --preview

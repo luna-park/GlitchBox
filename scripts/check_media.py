@@ -6,6 +6,7 @@ import tempfile
 
 GROUPS = {
     "SYNTHETIC": ["tests::visual_render_roundtrip", "tests::datamosh_scene_cut", "tests::same_datamosh_for_style_and_filter"],
+    "SYNTHETIC_COMPAT": ["tests::regressions::legacy_algorithm_ids", "tests::regressions::export_markers"],
     "STUDIO_INPUT": [
         "recovery::tests::recover_edits", "player::muted_playback_clock", "tests::render_and_save", "tests::manual_edit_export",
         "tests::regenerate_region", "tests::project_roundtrip", "tests::recent_menu_protects_edits",
@@ -18,7 +19,7 @@ GROUPS = {
 
 
 def unavailable(key):
-    if key == "SYNTHETIC":
+    if key in ("SYNTHETIC", "SYNTHETIC_COMPAT"):
         return None
     source = os.getenv(key)
     if not source or not Path(source).is_file():
@@ -44,6 +45,7 @@ def main():
     print(f"Selected {len(selected)}/{len(expected)} media tests", flush=True)
     if not selected:
         return 2
+    subprocess.run(["cargo", "build", "--release", "--locked", "--bin", "glitchbox-cli"], check=True)
     cargo = ["cargo", "test", "--locked", "--release", "--bin", "studio", "--", "--ignored"]
     listing = subprocess.check_output([*cargo, "--list"], text=True)
     actual = {line.removesuffix(": test") for line in listing.splitlines() if line.endswith(": test")}
