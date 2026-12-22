@@ -1367,12 +1367,7 @@ fn visual_menu() {
     assert_eq!(app.settings, default_mix());
 }
 
-#[test]
-#[ignore = "Requires FFmpeg and FFprobe"]
-fn visual_render_roundtrip() {
-    use glitchbox::{Visuals, manual::Block};
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("input.mp4");
+fn test_video(path: &std::path::Path) {
     let job = Job::default();
     job.run(
         glitchbox::media_tool("ffmpeg")
@@ -1393,9 +1388,126 @@ fn visual_render_roundtrip() {
                 "-c:a",
                 "aac",
             ])
-            .arg(&path),
+            .arg(path),
     )
     .unwrap();
+}
+
+#[test]
+#[ignore = "Requires FFmpeg, FFprobe and an audio output"]
+fn saved_render_equivalence() {
+    use glitchbox::{Effect, FreezeStyle, manual::Block};
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.mp4");
+    test_video(&input);
+    let mut app = Studio::default();
+    app.open(input.clone());
+    wait(&mut app);
+    // This manual edit cannot be reproduced by rerunning the automatic picker.
+    let blocks = vec![Block {
+        start: 10,
+        end: 15,
+        copies: 3,
+        effect: Effect::Freeze,
+        freeze: FreezeStyle {
+            audio: true,
+            zoom: true,
+            jitter: true,
+            glitch: true,
+            ..Default::default()
+        },
+    }];
+    app.editor = Some(edit::Editor::restore(blocks.clone(), app.settings, None));
+    app.start(true);
+    wait(&mut app);
+    assert_eq!(playback_blocks(&app), blocks);
+    let original = app.clip.as_mut().unwrap();
+    let position = original.events[0].first_insert_s + 0.12;
+    original.seek(position).unwrap();
+    let times = original.times.clone();
+    let framehash = |path: &std::path::Path| {
+        Job::default()
+            .run(
+                glitchbox::media_tool("ffmpeg")
+                    .unwrap()
+                    .args(["-v", "error", "-i"])
+                    .arg(path)
+                    .args([
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "0:a:0",
+                        "-fps_mode",
+                        "passthrough",
+                        "-f",
+                        "framehash",
+                        "-",
+                    ]),
+            )
+            .unwrap()
+    };
+    let expected = framehash(&original.file);
+    let settings = app.settings;
+    let project = dir.path().join("saved.mhr");
+    app.save_project(&project, false).unwrap();
+    drop(app);
+    let mut opened = Studio::default();
+    opened.open(project.clone());
+    wait(&mut opened);
+    assert_eq!(playback_blocks(&opened), blocks);
+    assert_eq!(opened.settings, settings);
+    let clip = opened.clip.as_ref().unwrap();
+    assert_eq!(clip.times, times);
+    assert!((clip.pos - position).abs() < 1e-6);
+    let ctx = egui::Context::default();
+    click(&ctx, &mut opened, 64., 660.);
+    assert!(opened.clip.as_ref().unwrap().playing(), "{}", opened.status);
+    thread::sleep(Duration::from_millis(180));
+    click(&ctx, &mut opened, 64., 660.);
+    assert!(opened.clip.as_ref().unwrap().pos > position);
+    let export = dir.path().join("export.mp4");
+    opened.export(export.clone());
+    wait(&mut opened);
+    assert!(export.is_file(), "{}", opened.status);
+    let (export_times, _) = glitchbox::timeline(&Job::default(), export.to_str().unwrap()).unwrap();
+    assert_eq!(export_times, times);
+    assert!(
+        framehash(&export) == expected,
+        "Decoded frames, audio or timestamps changed"
+    );
+
+    // Negative controls: the same comparison must distinguish the source,
+    // a lost visual style and a different repetition count.
+    assert!(framehash(&input) != expected);
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(project).unwrap()).unwrap();
+    for (field, value) in [
+        ("/blocks/0/freeze/zoom", serde_json::json!(false)),
+        ("/blocks/0/copies", serde_json::json!(2)),
+    ] {
+        let mut changed = saved.clone();
+        *changed.pointer_mut(field).unwrap() = value;
+        let path = dir.path().join("changed.mhr");
+        std::fs::write(&path, serde_json::to_vec(&changed).unwrap()).unwrap();
+        let mut other = Studio::default();
+        other.open(path);
+        wait(&mut other);
+        assert_ne!(playback_blocks(&other), blocks);
+        assert!(
+            framehash(&other.clip.as_ref().unwrap().file) != expected,
+            "Missed change in {field}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "Requires FFmpeg and FFprobe"]
+fn visual_render_roundtrip() {
+    use glitchbox::{Visuals, manual::Block};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("input.mp4");
+    test_video(&path);
+    let job = Job::default();
     let blocks = vec![Block {
         start: 10,
         end: 15,

@@ -357,10 +357,72 @@ def verify(archive, manifest, work):
     smoke(folder, work)
 
 
+def package_contents(path, kind):
+    """Read without extracting. Do not trust a matching pair of embedded manifests."""
+    print(f"{kind}: {path}, SHA-256 {digest(path)}")
+    with zipfile.ZipFile(path) as archive:
+        names = set(archive.namelist())
+        require(len(names) == len(archive.infolist()), f"{kind}: duplicate ZIP entries")
+        manifest = json.loads(archive.read("GlitchBox/manifest.json"))
+        require(manifest["kind"] == kind, f"Expected {kind} archive: {path}")
+        require(manifest["portable"] is True and manifest["platform"] == TARGET,
+                f"{kind}: unexpected platform or non-portable package")
+        require(manifest["version"] and manifest["versions"] and manifest["git"]["commit"],
+                f"{kind}: missing version or revision")
+        require(isinstance(manifest["git"]["dirty"], bool), f"{kind}: invalid Git status")
+        if kind == "release":
+            require(not manifest["git"]["dirty"], "Release built from a dirty tree")
+        declared = manifest["files"]
+        require(isinstance(declared, dict), f"{kind}: invalid file list")
+        for required in (APP, CLI):
+            require(required in declared, f"{kind}: missing required {required}")
+        expected = {"GlitchBox/" + f for f in declared} | {"GlitchBox/manifest.json"}
+        errors = [f"{kind}: missing {f}" for f in sorted(expected - names)]
+        errors.extend(f"{kind}: unexpected {f}" for f in sorted(names - expected))
+        for name, sha in declared.items():
+            entry = "GlitchBox/" + name
+            if entry not in names:
+                continue
+            h = hashlib.sha256()
+            with archive.open(entry) as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    h.update(chunk)
+            if h.hexdigest() != sha:
+                errors.append(f"{kind}: checksum mismatch for {name}")
+        require(not errors, "\n".join(errors))
+        return manifest
+
+
+def compare_packages(preview, release):
+    left = package_contents(preview, "preview")
+    right = package_contents(release, "release")
+    print("Allowed metadata: kind preview -> release, git", left["git"], "->", right["git"])
+    errors = []
+    for key in sorted((left.keys() | right.keys()) - {"git", "kind", "files"}):
+        if key not in left or key not in right or left[key] != right[key]:
+            errors.append(f"Changed metadata {key}: {left.get(key)} -> {right.get(key)}")
+    a, b = left["files"], right["files"]
+    errors.extend(f"Removed: {f}" for f in sorted(a.keys() - b.keys()))
+    errors.extend(f"Added: {f}" for f in sorted(b.keys() - a.keys()))
+    errors.extend(f"Changed: {f}" for f in sorted(a.keys() & b.keys()) if a[f] != b[f])
+    require(not errors, "\n".join(errors))
+    print(f"PASS: {right['version']}, {len(b)} matching files")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--preview", action="store_true", help="Allow local changes in a preview ZIP")
-    preview = parser.parse_args().preview
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preview", action="store_true", help="Allow local changes in a preview ZIP")
+    mode.add_argument("--compare", type=Path, nargs=2, metavar=("PREVIEW", "RELEASE"),
+                      help="Compare existing ZIPs without rebuilding or extracting")
+    args = parser.parse_args()
+    if args.compare:
+        try:
+            compare_packages(*args.compare)
+        except (ValueError, KeyError, TypeError, OSError, zipfile.BadZipFile) as exc:
+            raise SystemExit(f"Comparison failed: {exc}") from exc
+        return
+    preview = args.preview
     revision = git_state()
     require(preview or not revision["dirty"], "Commit changes or use make portable-check")
     inputs = checks.snapshot(ROOT) if preview else None

@@ -1,9 +1,12 @@
 """Generate and check Random Insert examples on a local CFR file with speech and pauses."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
 import subprocess as sp
-import sys
+import tempfile
+
+from qa_cli import resolve_cli
 
 import numpy as np
 
@@ -136,9 +139,72 @@ def verify(plan, original, path, rate):
             assert np.corrcoef(actual, ref)[0, 1] > 0.9
 
 
+def check_freeze_audio(events, pcm, requested):
+    """The input is a tone except for source seconds [4, 8)."""
+    if len(events) != 6:
+        raise ValueError(f"Expected six Freeze blocks, got {len(events)}")
+    quiet = 0
+    for index, event in enumerate(events, 1):
+        if event["effect"] != "freeze" or event["freeze"]["audio"] is not requested:
+            raise ValueError(f"Block {index}: expected Freeze audio={requested}")
+        start, end = event["source_s"]
+        silent = 4 <= start < end <= 8
+        if not silent and not (end <= 4 or start >= 8):
+            raise ValueError(f"Block {index}: crosses fixture boundary")
+        quiet += silent
+        at = round(event["first_insert_s"] * 48000)
+        length = round((end - start) * event["copies"] * 48000)
+        if at < 0 or length <= 2880 or at + length > len(pcm):
+            raise ValueError(f"Block {index}: invalid audio range")
+        # Exclude 30 ms of AAC bleed and fades at each boundary.
+        wave = pcm[at+1440:at+length-1440]
+        rms = np.sqrt(np.mean(wave**2))
+        audible = requested and not silent
+        if not np.isfinite(rms) or (rms < 0.02 if audible else rms > 0.002):
+            raise ValueError(f"Block {index}: expected audible={audible}, RMS={rms}")
+    if quiet != 2:
+        raise ValueError(f"Expected two blocks in the silent section, got {quiet}")
+
+
+def freeze_audio_fixture(cli):
+    with tempfile.TemporaryDirectory() as work:
+        source = Path(work)/"tone.mp4"
+        sp.check_call(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                       "testsrc2=s=160x96:r=25:d=12", "-f", "lavfi", "-i",
+                       "sine=frequency=440:sample_rate=48000:duration=12",
+                       "-af", "volume=0:enable='between(t,4,8)'",
+                       "-c:v", "libx264", "-c:a", "alac", source])
+        for requested in (True, False):
+            out = Path(work)/str(requested)
+            styles = "random,jitter,loop,zoom,glitch" + (",audio" if requested else "")
+            sp.check_call([cli, "generate", source, out, "42", "E", "2", "3",
+                           "200", "freeze", "2", "all", styles])
+            plan = json.loads((out/"plan.json").read_bytes())
+            pcm = np.frombuffer(sp.check_output(["ffmpeg", "-v", "error", "-i", out/"E.mp4",
+                "-map", "0:a:0", "-ar", "48000", "-ac", "1", "-f", "f32le", "-"]), "<f4")
+            check_freeze_audio(plan["variants"]["E"], pcm, requested)
+            print(f"PASS: random Freeze audio={requested}, 4 tone + 2 silent blocks")
+
+
 def main():
-    source = Path(sys.argv[1]).resolve(strict=True)
-    folder = Path(sys.argv[2])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path, nargs="?")
+    parser.add_argument("folder", type=Path, nargs="?")
+    parser.add_argument("--cli", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    for flag in ("--mix", "--freeze", "--freeze-audio"):
+        mode.add_argument(flag, action="store_true")
+    args = parser.parse_args()
+    cli = resolve_cli("release", args.cli)
+    if args.freeze_audio:
+        if args.source or args.folder:
+            parser.error("--freeze-audio generates its own fixture")
+        freeze_audio_fixture(cli)
+        return
+    if not args.source or not args.folder:
+        parser.error("provide SOURCE and NEW_DIRECTORY")
+    source = args.source.resolve(strict=True)
+    folder = args.folder
     folder.mkdir(parents=True)
     meta = json.loads(sp.check_output(["ffprobe", "-v", "error", "-show_entries",
         "stream=codec_type,r_frame_rate,start_time", "-of", "json", source]))["streams"]
@@ -154,16 +220,15 @@ def main():
         ("Silent", "silent", "keep", 80, 320, 55),
         ("Extend", "stutter,microfreeze,micro", "extend", 55, 240, 73),
     ]
-    if "--mix" in sys.argv[3:]:
+    if args.mix:
         cases = [("Unified", "mix", "keep", 65, 160, 42)]
-    if "--freeze" in sys.argv[3:]:
+    if args.freeze:
         cases = [(s, s, "", 0, 160, 42) for s in
                  ("classic", "jitter", "loop", "zoom", "glitch", "audio",
                   "jitter,glitch,audio", "jitter,loop,zoom,glitch,audio")]
     for name, mode, timing, probability, ms, seed in cases:
         out = folder/name
-        cli = "target/release/glitchbox-cli.exe"
-        if "--freeze" in sys.argv[3:]:
+        if args.freeze:
             sp.check_call([cli, "generate", source, out, str(seed), "D", "4", "2",
                            str(ms), "freeze", "2", "all", mode])
         elif name == "Unified":
