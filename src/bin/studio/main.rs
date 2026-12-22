@@ -1,15 +1,19 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod edit;
 mod effects;
+mod export_range;
 mod menu;
 mod player;
+mod presets;
 mod progress;
 mod project;
 mod recent;
 mod recovery;
+mod seed;
 mod selection;
 #[cfg(test)]
 mod tests;
+mod welcome;
 use anyhow::Result;
 use eframe::egui::{self, Align2, Color32 as C, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
 use glitchbox::{Job, Settings};
@@ -60,7 +64,13 @@ fn button(ui: &mut Ui, r: Rect, s: &str, active: bool, enabled: bool) -> bool {
         && enabled
 }
 fn clock(t: f64) -> String {
-    format!("{:02}:{:05.2}", t as u64 / 60, t % 60.)
+    let ticks = (t * 100.).round() as u64;
+    format!(
+        "{:02}:{:02}.{:02}",
+        ticks / 6000,
+        ticks / 100 % 60,
+        ticks % 100
+    )
 }
 
 enum Done {
@@ -83,7 +93,9 @@ struct Studio {
     recent: recent::Recent,
     recovery: recovery::Recovery,
     pending: Option<menu::Action>,
+    presets: Option<presets::Panel>,
     closing: bool,
+    confirm_single: bool,
     document: Option<project::Document>,
     last_export: Option<String>,
     source: Option<PathBuf>,
@@ -96,6 +108,15 @@ struct Studio {
     settings: Settings,
     status: String,
 }
+// The editor labels changed in 1.0. Keep project, preset and CLI mode IDs stable.
+const ALGORITHMS: [(char, char); 5] = [('A', 'D'), ('B', 'B'), ('C', 'C'), ('D', 'A'), ('E', 'E')];
+fn algorithm_label(mode: char) -> char {
+    ALGORITHMS
+        .iter()
+        .find(|(_, id)| *id == mode)
+        .map_or(mode, |(label, _)| *label)
+}
+
 fn default_mix() -> Settings {
     let mut settings = Settings {
         random_freeze: true,
@@ -112,7 +133,9 @@ impl Default for Studio {
             recent: Default::default(),
             recovery: Default::default(),
             pending: None,
+            presets: None,
             closing: false,
+            confirm_single: false,
             document: None,
             last_export: None,
             source: None,
@@ -137,6 +160,10 @@ impl Drop for Studio {
 impl Studio {
     fn open(&mut self, file: PathBuf) {
         if self.work.is_some() {
+            return;
+        }
+        if presets::is_preset(&file) {
+            self.import_preset(&file);
             return;
         }
         if project::is_project(&file) {
@@ -226,8 +253,7 @@ impl Studio {
         clip.pause();
         let src = clip.file.clone();
         let range = clip
-            .region
-            .as_ref()
+            .region()
             .map(|r| clip.times[r.start]..clip.times[r.end]);
         let token = Arc::new(Job::default());
         let job = token.clone();
@@ -333,7 +359,7 @@ impl Studio {
                     }
                     Some(s) => format!(
                         "Вариант {}   /   Эффектов: {}   /   Seed {}",
-                        s.mode,
+                        algorithm_label(s.mode),
                         c.events.len(),
                         s.seed
                     ),
@@ -352,11 +378,11 @@ impl Studio {
             effects::insert_panel(ui, x, s)
         } else {
             text(ui, x, 153., 14., MUTED, "Алгоритм");
-            for (i, key) in ('A'..='E').enumerate() {
+            for (i, (label, key)) in ALGORITHMS.into_iter().enumerate() {
                 if button(
                     ui,
                     rect(x + i as f32 * 54., 171., 46., 34.),
-                    &key.to_string(),
+                    &label.to_string(),
                     key == s.mode,
                     true,
                 ) {
@@ -449,12 +475,8 @@ impl Studio {
                 }
             }
         }
-        text(ui, x, 488., 15., MUTED, "Seed");
-        ui.place(
-            rect(x + 55., 473., 100., 30.),
-            egui::DragValue::new(&mut s.seed).range(0..=u32::MAX as u64),
-        );
-        if button(ui, rect(x + 164., 473., 98., 30.), "Сбросить", false, true) {
+        seed::field(ui, x, 473., &mut s.seed);
+        if button(ui, rect(x + 182., 473., 80., 30.), "Сбросить", false, true) {
             *s = if s.effect.is_none() {
                 default_mix()
             } else {
@@ -486,13 +508,7 @@ impl Studio {
             return Ok(());
         }
         let Some(c) = self.clip.as_mut() else {
-            ui.painter().text(
-                view.center(),
-                Align2::CENTER_CENTER,
-                "Перетащите видео или проект .mhr сюда",
-                FontId::proportional(18.),
-                MUTED,
-            );
+            self.welcome(ui, rect(20., 118., w, h - 182.));
             return Ok(());
         };
         c.tick();
@@ -541,45 +557,7 @@ impl Studio {
         }
         if self.editor.is_none() {
             if rendered {
-                let y = track.top() - 37.;
-                let last = c.times.len() - 1;
-                let frame = c.frame_index();
-                let mut span = c.region.clone().unwrap_or(0..last);
-                if button(ui, rect(20., y, 94., 30.), "От кадра", false, true) {
-                    c.pause();
-                    span.start = frame;
-                    if span.end <= frame {
-                        span.end = last;
-                    }
-                }
-                if button(ui, rect(120., y, 94., 30.), "До кадра", false, true) {
-                    c.pause();
-                    span.end = frame + 1;
-                    if span.start >= span.end {
-                        span.start = 0;
-                    }
-                }
-                if button(
-                    ui,
-                    rect(220., y, 100., 30.),
-                    "Весь ролик",
-                    false,
-                    c.region.is_some(),
-                ) {
-                    span = 0..last;
-                }
-                c.region = (span != (0..last)).then_some(span);
-                let label = if let Some(r) = &c.region {
-                    format!(
-                        "Экспорт  {} - {}   ({:.2} с)",
-                        clock(c.times[r.start]),
-                        clock(c.times[r.end]),
-                        c.times[r.end] - c.times[r.start]
-                    )
-                } else {
-                    "Экспорт всего ролика".to_owned()
-                };
-                text(ui, 330., y + 15., 13., LIME, label);
+                c.range_controls(ui, track);
             }
             let sx = |t: f64| track.left() + w * (t / c.duration) as f32;
             for e in &c.events {
@@ -595,7 +573,7 @@ impl Studio {
                     effects::color(e.effect).gamma_multiply(0.8),
                 );
             }
-            if let Some(r) = &c.region {
+            if let Some(r) = c.region() {
                 let left = sx(c.times[r.start]);
                 let right = sx(c.times[r.end]);
                 for (x, width) in [
@@ -615,12 +593,7 @@ impl Studio {
             }
             ui.painter()
                 .rect_filled(rect(sx(c.pos), track.top(), 2., track.height()), 0, WHITE);
-            let bar = ui.interact(track, ui.id().with("seek"), Sense::click_and_drag());
-            if (bar.clicked() || bar.dragged())
-                && let Some(p) = bar.interact_pointer_pos()
-            {
-                c.seek(((p.x - track.left()) / w) as f64 * c.duration)?
-            }
+            c.seek_bar(ui, track)?;
         } else if let Some(editor) = &mut self.editor
             && self.work.is_none()
         {
@@ -709,7 +682,19 @@ impl Studio {
         );
         text(ui, 70., 27., 21., WHITE, APP_NAME);
         text(ui, 70., 53., 14., LIME, "luna-park discoteque");
+        if self.presets.is_some() || self.confirm_single {
+            ui.disable();
+        }
         self.project_bar(ui, w);
+        if button(
+            ui,
+            rect(264., 82., 126., 30.),
+            "Пресеты",
+            false,
+            idle && self.pending.is_none(),
+        ) {
+            self.open_presets();
+        }
         if self.pending.is_some() {
             ui.disable();
         }
@@ -723,7 +708,9 @@ impl Studio {
                     "Только блоки"
                 };
                 let strength = if v.strong { " / усилено" } else { "" };
-                text(ui, 268., 97., 14., LIME, format!("{scope}{strength}"));
+                if w >= 1080. {
+                    text(ui, 402., 97., 14., LIME, format!("{scope}{strength}"));
+                }
             }
             let action = match self.clip.as_ref().map(|c| c.settings) {
                 Some(Some(old))
@@ -770,19 +757,19 @@ impl Studio {
         if button(
             ui,
             rect(w - 166., 18., 146., 40.),
-            if self.clip.as_ref().is_some_and(|c| c.region.is_some()) {
+            if self.clip.as_ref().is_some_and(|c| c.region().is_some()) {
                 "Экспорт участка"
             } else {
                 "Экспорт MP4"
             },
             true,
-            ready.is_some() && !stale && self.work.is_none() && self.editor.is_none(),
-        ) && let Some(file) = rfd::FileDialog::new()
-            .set_file_name(self.suggested_export_name())
-            .add_filter("MP4", &["mp4"])
-            .save_file()
-        {
-            self.export(file);
+            ready.is_some()
+                && !stale
+                && idle
+                && self.work.is_none()
+                && self.clip.as_ref().is_some_and(|c| c.marks.error.is_none()),
+        ) {
+            self.request_export();
         }
         ui.painter()
             .rect_filled(rect(w - 320., 82., 300., h - 108.), 12, PANEL);
@@ -852,6 +839,8 @@ impl Studio {
             Sense::hover(),
         )
         .on_hover_text(status);
+        self.show_presets(ui.ctx());
+        self.confirm_one_frame(ui.ctx());
         if self.work.is_none() && self.clip.as_ref().is_some_and(Clip::playing) {
             ui.ctx().request_repaint_after(Duration::from_millis(12));
         }

@@ -1,4 +1,4 @@
-use super::{Clip, LIME, MUTED, Ui, WHITE, button, clock, rect, text};
+use super::{Clip, LIME, Ui, WHITE, button, clock, rect, text};
 use eframe::egui::{self, Color32 as C, Rect};
 use glitchbox::{Job, Settings, manual::Analysis};
 use std::{ops::Range, sync::Arc, thread, time::Duration};
@@ -194,11 +194,11 @@ impl Selection {
         if self.settings.only_inserts() {
             text(ui, x, 300., 14., WHITE, "Поиск пауз внутри выделения");
         } else {
-            for (i, key) in ('A'..='E').enumerate() {
+            for (i, (label, key)) in super::ALGORITHMS.into_iter().enumerate() {
                 if button(
                     ui,
                     rect(x + i as f32 * 54., 284., 46., 32.),
-                    &key.to_string(),
+                    &label.to_string(),
                     key == self.settings.mode,
                     true,
                 ) {
@@ -207,14 +207,9 @@ impl Selection {
                 }
             }
         }
-        text(ui, x, 343., 14., MUTED, "Seed");
-        ui.place(
-            rect(x + 54., 328., 120., 30.),
-            egui::DragValue::new(&mut self.settings.seed).range(0..=u32::MAX as u64),
-        );
-        if button(ui, rect(x + 183., 328., 79., 30.), "+1", false, true) {
-            self.settings.seed = (self.settings.seed + 1) % (u32::MAX as u64 + 1);
-            self.message.clear()
+        let changed = super::seed::field(ui, x, 328., &mut self.settings.seed);
+        if super::seed::increment(ui, x, 328., &mut self.settings.seed) || changed {
+            self.message.clear();
         }
         if button(
             ui,

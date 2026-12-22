@@ -3,6 +3,16 @@ use glitchbox::{Job, Settings, generate, review};
 use std::{env, path::Path};
 fn main() -> Result<()> {
     let mut a: Vec<_> = env::args().collect();
+    if a.get(1).is_some_and(|s| s == "preset") {
+        ensure!(
+            (5..=6).contains(&a.len()),
+            "preset INPUT NEW_DIRECTORY FILE.gbpreset [SEED]"
+        );
+        let preset = glitchbox::preset::Preset::read(Path::new(&a[4]))?;
+        let settings = preset.with_seed(a.get(5).map(|s| s.parse()).transpose()?);
+        generate(&Job::default(), &a[2], Path::new(&a[3]), settings, false)?;
+        return Ok(());
+    }
     let mut visuals = glitchbox::Visuals::default();
     if matches!(a.get(1).map(String::as_str), Some("generate" | "insert"))
         && let Some(flags) = a.last().and_then(|x| x.strip_prefix("--fx="))
@@ -77,7 +87,7 @@ fn main() -> Result<()> {
     let compare = (4..=5).contains(&a.len()) && a[1] == "compare";
     ensure!(
         compare || ((9..=13).contains(&a.len()) && a[1] == "generate"),
-        "Usage: compare INPUT NEW_DIRECTORY [SEED] | generate INPUT NEW_DIRECTORY SEED MODE INTERVAL_S COPIES LENGTH_MS [stutter|micro|freeze|reverse|mix] [MICRO_FRAMES] [MIX_TYPES|all] [FREEZE_STYLES] [--fx=LIST] | insert INPUT NEW_DIRECTORY SEED DURATION_MS PROBABILITY GAP_MS MODES keep|extend sound|mute [--fx=LIST] | review DIRECTORY"
+        "Usage: preset INPUT NEW_DIRECTORY FILE.gbpreset [SEED] | compare INPUT NEW_DIRECTORY [SEED] | generate INPUT NEW_DIRECTORY SEED MODE INTERVAL_S COPIES LENGTH_MS [stutter|micro|freeze|reverse|mix] [MICRO_FRAMES] [MIX_TYPES|all] [FREEZE_STYLES] [--fx=LIST] | insert INPUT NEW_DIRECTORY SEED DURATION_MS PROBABILITY GAP_MS MODES keep|extend sound|mute [--fx=LIST] | review DIRECTORY"
     );
     let mut settings = Settings {
         visuals,

@@ -261,6 +261,15 @@ def smoke(folder, work):
     test = work/"Тест проекта.mhr"
     test.write_text(json.dumps(project), encoding="utf-8")
     launch(folder, work, env, test)
+    preset = dict(version=1, name="Эхо", settings=plan["settings"])
+    transfer = work/"Настройки.gbpreset"
+    transfer.write_text(json.dumps(preset), encoding="utf-8")
+    rerun = work/"Проверка пресета"
+    run(folder/CLI, "preset", source, rerun, transfer)
+    require(json.loads((rerun/"plan.json").read_bytes()) == plan, "Preset changed plan")
+    require(digest(rerun/"E.mp4") == digest(out/"E.mp4"), "Preset changed output")
+    preset["settings"]["seed"] = 987
+    (folder/"data/presets.json").write_text(json.dumps([preset]), encoding="utf-8")
     second = work/"Второй проект.mhr"
     shutil.copyfile(test, second)
     names = {str(second).lower(): "Перенос"}
@@ -295,7 +304,7 @@ def smoke(folder, work):
     require(b"1 passed" in report, "Portable preferences test did not run")
     for profile in ("local", "roaming"):
         require(not (work/profile/"GlitchBox").exists(), "Unexpected user profile writes")
-    print("PASS: empty PATH, 58 frames, audio 2.32 s, local DLLs, relocated history and export name")
+    print("PASS: empty PATH, 58 frames, audio 2.32 s, local DLLs, preset replay, relocated history, presets and export name")
 
 
 def launch(folder, work, env, test):

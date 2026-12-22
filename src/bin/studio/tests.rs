@@ -29,8 +29,16 @@ pub(super) fn click(ctx: &egui::Context, app: &mut Studio, x: f32, y: f32) {
 fn edit_controls() {
     let mut app = Studio::default();
     let ctx = egui::Context::default();
-    click(&ctx, &mut app, 885., 189.);
-    assert_eq!(app.settings.mode, 'A');
+    assert_eq!(algorithm_label(app.settings.mode), 'A');
+    for (label, id) in [('D', 'A'), ('B', 'B'), ('C', 'C'), ('E', 'E'), ('A', 'D')] {
+        press_label(&ctx, &mut app, &label.to_string());
+        assert_eq!(app.settings.mode, id);
+        assert_eq!(algorithm_label(id), label);
+        if label == 'D' {
+            find_label(&ctx, &mut app, "Паузы в речи");
+        }
+    }
+    find_label(&ctx, &mut app, "Речь, артикуляция и громкость");
     click(&ctx, &mut app, 1097., 363.);
     assert_eq!(app.settings.copies, 5);
     click(&ctx, &mut app, 885., 440.);
@@ -175,7 +183,7 @@ fn render_and_save() {
     let c = app.clip.as_mut().unwrap();
     c.seek(c.times[47]).unwrap();
     click(&ctx, &mut app, 152., 535.);
-    assert_eq!(app.clip.as_ref().unwrap().region, Some(12..48));
+    assert_eq!(app.clip.as_ref().unwrap().region(), Some(12..48));
     let part = folder.path().join("part.mp4");
     app.export(part.clone());
     wait(&mut app);
@@ -184,7 +192,7 @@ fn render_and_save() {
     assert_eq!(times.len(), 37);
     assert!((times[36] - (end - start)).abs() < 0.002 && offset.abs() < 0.002);
     click(&ctx, &mut app, 258., 535.);
-    assert!(app.clip.as_ref().unwrap().region.is_none());
+    assert!(app.clip.as_ref().unwrap().region().is_none());
     app.open(path.into());
     click(&ctx, &mut app, 980., 666.);
     wait(&mut app);
@@ -332,6 +340,10 @@ fn regenerate_region() {
         .clone()
         .unwrap();
     assert!(region.start > orig[0].end && region.end < orig[2].start);
+    press_label(&ctx, &mut app, "D");
+    assert_eq!(app.editor.as_ref().unwrap().selection.settings.mode, 'A');
+    press_label(&ctx, &mut app, "A");
+    assert_eq!(app.editor.as_ref().unwrap().selection.settings.mode, 'D');
     click(&ctx, &mut app, 980., 390.);
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while app.editor.as_ref().unwrap().selection.busy() {
@@ -374,6 +386,24 @@ fn regenerate_region() {
     );
     click(&ctx, &mut app, 1090., 342.);
     assert_eq!(app.editor.as_ref().unwrap().selection.settings.seed, 43);
+    let main_settings = app.settings;
+    click(&ctx, &mut app, 944., 342.);
+    paste_seed(&ctx, &mut app, "слово");
+    assert_eq!(
+        app.editor.as_ref().unwrap().selection.settings.seed,
+        1503683108
+    );
+    click(&ctx, &mut app, 1018., 342.);
+    assert_ne!(
+        app.editor.as_ref().unwrap().selection.settings.seed,
+        1503683108
+    );
+    assert_eq!(app.settings, main_settings);
+    assert_eq!(blocks(&app), updated);
+    app.editor.as_mut().unwrap().selection.settings.seed = u32::MAX as u64;
+    click(&ctx, &mut app, 1090., 342.);
+    assert_eq!(app.editor.as_ref().unwrap().selection.settings.seed, 0);
+    app.editor.as_mut().unwrap().selection.settings.seed = 43;
     click(&ctx, &mut app, 980., 390.);
     let last = blocks(&app);
     assert_ne!(updated, last);
@@ -924,6 +954,45 @@ fn unified_mix_roundtrip() {
     let out = loaded.clip.as_ref().unwrap();
     assert_eq!(out.times.len(), frames);
     out.save(&folder.path().join("unified.mp4")).unwrap();
+    // A preset changes the next generation, never the existing render.
+    let before = std::fs::read(&out.file).unwrap();
+    let time = out.pos;
+    let last_export = loaded.suggested_export_name();
+    loaded.recent = recent::Recent::read(folder.path().join("recent.json"));
+    let other = Settings {
+        seed: 123,
+        effect: Some(Effect::Freeze),
+        freeze: glitchbox::FreezeStyle::all(),
+        ..Default::default()
+    };
+    let preset = glitchbox::preset::Preset::new("Эхо", other).unwrap();
+    std::fs::write(
+        folder.path().join("presets.json"),
+        serde_json::to_vec(&[preset]).unwrap(),
+    )
+    .unwrap();
+    click(&ctx, &mut loaded, 315., 96.);
+    press_label(&ctx, &mut loaded, "Загрузить настройки");
+    assert_eq!(loaded.settings, other);
+    assert!(loaded.work.is_none() && loaded.editor.is_none());
+    let shown = loaded.clip.as_ref().unwrap();
+    assert_eq!(shown.pos, time);
+    assert_eq!(
+        shown.events.iter().map(Block::from).collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(shown.settings, Some(app.settings));
+    assert!(std::fs::read(&shown.file).unwrap() == before);
+    assert!(
+        loaded
+            .save_project(&folder.path().join("stale.mhr"), false)
+            .is_err()
+    );
+    assert_eq!(loaded.suggested_export_name(), last_export);
+    click(&ctx, &mut loaded, 770., 40.);
+    assert_eq!(loaded.settings, app.settings);
+    assert_eq!(playback_blocks(&loaded), expected);
+    assert!(!loaded.dirty());
 }
 #[test]
 fn freeze_controls_can_be_combined_and_reset() {
@@ -1098,6 +1167,47 @@ fn apply_saved_mix() {
         serde_json::to_vec_pretty(&report).unwrap(),
     )
     .unwrap();
+    // Use real waveform clicks on a reopened result, including a trip back to the start.
+    let total = c.times.len() - 1;
+    if total >= 60 {
+        click(&ctx, &mut app, 220., 590.);
+        let first = app.clip.as_ref().unwrap().frame_index();
+        assert!(first > 0);
+        click(&ctx, &mut app, 60., 535.);
+        click(&ctx, &mut app, 420., 590.);
+        let last = app.clip.as_ref().unwrap().frame_index();
+        assert!(last > first);
+        click(&ctx, &mut app, 155., 535.);
+        let expected = first..last + 1;
+        assert_eq!(app.clip.as_ref().unwrap().region(), Some(expected.clone()));
+        println!("waveform range {expected:?}");
+        let part = dir.join("selected.mp4");
+        app.export(part.clone());
+        wait(&mut app);
+        let (times, offset) = glitchbox::timeline(&Job::default(), part.to_str().unwrap()).unwrap();
+        assert_eq!(times.len() - 1, expected.len());
+        assert!(offset.abs() < 0.002);
+        click(&ctx, &mut app, 164., 660.);
+        click(&ctx, &mut app, 155., 535.);
+        assert_eq!(
+            app.clip.as_ref().unwrap().region(),
+            Some(expected),
+            "An end before the start must not silently export the first frame"
+        );
+        assert!(app.clip.as_ref().unwrap().marks.error.is_some());
+        click(&ctx, &mut app, 258., 535.);
+        click(&ctx, &mut app, 60., 535.);
+        click(&ctx, &mut app, 155., 535.);
+        assert_eq!(app.clip.as_ref().unwrap().region(), Some(0..1));
+        click(&ctx, &mut app, 1070., 38.);
+        assert!(app.confirm_single && app.work.is_none());
+        press_label(&ctx, &mut app, "К выбору участка");
+        assert!(!app.confirm_single && app.work.is_none());
+        drag_with_shift(&ctx, &mut app, 420., 220., true);
+        assert_eq!(app.clip.as_ref().unwrap().region(), Some(first..last + 1));
+        click(&ctx, &mut app, 258., 535.);
+        assert!(app.clip.as_ref().unwrap().region().is_none());
+    }
     assert_eq!(std::fs::read(src).unwrap(), raw);
 }
 #[test]
@@ -1229,6 +1339,11 @@ fn relocated_preferences() {
     wait(&mut app);
     assert!(!playback_blocks(&app).is_empty());
     assert_eq!(app.suggested_export_name(), "Перенос.mp4");
+    let ctx = egui::Context::default();
+    click(&ctx, &mut app, 317., 97.);
+    press_label(&ctx, &mut app, "Загрузить настройки");
+    assert_eq!(app.settings.seed, 987);
+    assert!(app.work.is_none());
 }
 
 #[test]
@@ -1546,4 +1661,110 @@ fn same_datamosh_for_style_and_filter() {
         previous = Some(global);
     }
     assert!(render(false, true, true, true) == render(true, true, true, true));
+}
+
+#[test]
+fn welcome_opens_the_most_recent_project() {
+    assert_eq!(clock(59.999), "01:00.00");
+    let mut app = Studio::default();
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    app.recent = recent::Recent::read(dir.path().join("recent.json"));
+    find_label(&ctx, &mut app, "Первый монтаж");
+    for i in 1..=4 {
+        app.recent
+            .remember(&dir.path().join(format!("test{i}.mhr")))
+            .unwrap();
+    }
+    find_label(&ctx, &mut app, "Недавние проекты");
+    press_label(&ctx, &mut app, "test4.mhr");
+    assert!(app.status.contains("Ошибка открытия"), "{}", app.status);
+    assert_eq!(app.recent.entries.len(), 4);
+}
+
+fn paste_seed(ctx: &egui::Context, app: &mut Studio, input: &str) {
+    for events in [
+        vec![egui::Event::Paste(input.to_owned())],
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+    ] {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect(0., 0., 1160., 740.)),
+                events,
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        output.textures_delta.clear();
+    }
+}
+
+#[test]
+fn seed_text_entry() {
+    let ctx = egui::Context::default();
+    let mut app = Studio::default();
+    let mut expected = app.settings;
+    for (input, value) in [
+        ("0", Some(0)),
+        ("4294967295", Some(u32::MAX as u64)),
+        ("00042", Some(42)),
+        ("-1", Some(348981803)),
+        ("4294967296", Some(2782066575)),
+        ("3.14", Some(677429313)),
+        ("1e4", Some(2045908317)),
+        ("NaN", Some(1914375162)),
+        ("inf", Some(2749994088)),
+        ("слово", Some(1503683108)),
+        ("1 2", Some(1767565106)),
+        ("+3", Some(383522779)),
+        ("０１２", Some(3707316563)),
+        ("18446744073709551615", Some(2259203060)),
+        ("18446744073709551616", Some(2309535917)),
+        (" 17 ", Some(17)),
+        ("9".repeat(512).as_str(), Some(3870189509)),
+        ("  слово  ", Some(1503683108)),
+        ("   ", None),
+        ("abc", Some(440920331)),
+        ("слово", Some(1503683108)),
+    ] {
+        click(&ctx, &mut app, 944., 488.);
+        paste_seed(&ctx, &mut app, input);
+        if let Some(v) = value {
+            expected.seed = v;
+        }
+        assert_eq!(app.settings.seed, expected.seed, "input {input}");
+        assert_eq!(app.settings, expected);
+    }
+}
+
+#[test]
+fn seed_dice_changes_only_seed() {
+    let ctx = egui::Context::default();
+    let mut app = Studio::default();
+    let initial = app.settings;
+    click(&ctx, &mut app, 1018., 488.);
+    assert_ne!(app.settings.seed, initial.seed);
+    assert_eq!(
+        Settings {
+            seed: initial.seed,
+            ..app.settings
+        },
+        initial
+    );
+    assert!(app.work.is_none());
+    click(&ctx, &mut app, 1080., 488.);
+    assert_eq!(app.settings, initial);
 }

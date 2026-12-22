@@ -10,6 +10,7 @@ mod job;
 pub mod manual;
 mod model;
 mod plan;
+pub mod preset;
 pub mod review;
 use anyhow::{Context, Result, ensure};
 pub use job::{Job, Progress, Unit};

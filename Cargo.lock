@@ -953,11 +953,12 @@ dependencies = [
 
 [[package]]
 name = "glitchbox"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "eframe",
+ "fastrand",
  "image",
  "ort",
  "rfd",

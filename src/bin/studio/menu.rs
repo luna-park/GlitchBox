@@ -28,7 +28,7 @@ impl Studio {
             }
         }
     }
-    fn request(&mut self, ctx: &Context, action: Action) {
+    pub(super) fn request(&mut self, ctx: &Context, action: Action) {
         if let Some(c) = &self.clip {
             c.pause()
         }
@@ -69,7 +69,10 @@ impl Studio {
     }
     pub(super) fn project_bar(&mut self, ui: &mut Ui, w: f32) {
         let ctx = ui.ctx().clone();
-        let busy = self.work.is_some() || self.editor.as_ref().is_some_and(|e| e.selection.busy());
+        let busy = self.confirm_single
+            || self.presets.is_some()
+            || self.work.is_some()
+            || self.editor.as_ref().is_some_and(|e| e.selection.busy());
         let dirty = self.dirty();
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing && (busy || dirty) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -143,7 +146,11 @@ impl Studio {
             return;
         }
         if let Some(file) = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned())) {
-            self.request(&ctx, Action::Open(file));
+            if super::presets::is_preset(&file) {
+                self.import_preset(&file);
+            } else {
+                self.request(&ctx, Action::Open(file));
+            }
             return;
         }
         let mut copy =
@@ -195,21 +202,25 @@ impl Studio {
         } else if new {
             self.request(&ctx, Action::New)
         } else if open || video {
-            let dialog = rfd::FileDialog::new();
-            let dialog = if open {
-                dialog
-                    .set_title("Открыть проект")
-                    .add_filter(super::APP_NAME, &["mhr"])
-            } else {
-                dialog
-                    .set_title("Открыть видео")
-                    .add_filter("Видео", &["mp4", "mkv", "mov", "avi", "webm", "m4v"])
-            };
-            if let Some(path) = dialog.pick_file() {
-                self.request(&ctx, Action::Open(path))
-            }
+            self.pick_input(&ctx, open);
         } else if can_save && (copy || save) {
             self.save_dialog(copy);
+        }
+    }
+
+    pub(super) fn pick_input(&mut self, ctx: &Context, open: bool) {
+        let dialog = rfd::FileDialog::new();
+        let dialog = if open {
+            dialog
+                .set_title("Открыть проект")
+                .add_filter(super::APP_NAME, &["mhr"])
+        } else {
+            dialog
+                .set_title("Открыть видео")
+                .add_filter("Видео", &["mp4", "mkv", "mov", "avi", "webm", "m4v"])
+        };
+        if let Some(path) = dialog.pick_file() {
+            self.request(ctx, Action::Open(path))
         }
     }
 }
