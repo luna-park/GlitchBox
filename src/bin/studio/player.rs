@@ -2,11 +2,36 @@ use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, ColorImage, TextureHandle};
 use glitchbox::{Event, Job, Settings, Unit, generate};
 use rodio::{OutputStream, OutputStreamBuilder, Sink, buffer::SamplesBuffer};
+use std::io::{Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
 use tempfile::TempDir;
+
+fn index_frames(job: &Job, file: &mut std::fs::File) -> Result<Vec<usize>> {
+    let mut ends = vec![0];
+    let mut offset = 0;
+    let mut prev = 0;
+    let mut buf = vec![0; 128 * 1024];
+    loop {
+        job.check()?;
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        for (i, &byte) in buf[..n].iter().enumerate() {
+            if prev == 255 && byte == 217 {
+                ends.push(offset + i + 1);
+            }
+            prev = byte;
+        }
+        offset += n;
+        job.update((ends.len() - 1) as u64);
+    }
+    Ok(ends)
+}
 
 pub struct Clip {
     pub file: PathBuf,
@@ -18,8 +43,9 @@ pub struct Clip {
     pub duration: f64,
     pub pos: f64,
     _folder: Option<TempDir>,
-    audio: Vec<f32>,
-    frames: Vec<u8>,
+    audio: SamplesBuffer,
+    frames: std::fs::File,
+    pub region: Option<Range<usize>>,
     ends: Vec<usize>,
     texture: Option<(usize, TextureHandle)>,
     sink: Option<(Sink, OutputStream)>,
@@ -108,7 +134,8 @@ impl Clip {
             .map(|p| (p.iter().map(|x| x * x).sum::<f32>() / p.len() as f32).sqrt())
             .collect();
         let filter = "scale=768:432:force_original_aspect_ratio=decrease:force_divisible_by=2";
-        let frames = job.ffmpeg(
+        let mut frames = tempfile::tempfile()?;
+        job.ffmpeg_output(
             glitchbox::media_tool("ffmpeg")?
                 .args(["-v", "error", "-i"])
                 .arg(&file)
@@ -125,25 +152,18 @@ impl Clip {
                     "-q:v",
                     "4",
                     "-f",
-                    "image2pipe",
-                    "-",
+                    "mjpeg",
+                    "pipe:1",
                 ]),
             "Подготовка кадров",
             Unit::Frames,
             (times.len() - 1) as u64,
+            Some(&mut frames),
         )?;
         job.stage("Индексация кадров", Unit::Frames, (times.len() - 1) as u64);
         // The encoder writes a stream of JPEGs without embedded thumbnails.
-        let mut ends = vec![0];
-        for (i, pair) in frames.windows(2).enumerate() {
-            if pair == [255, 217] {
-                ends.push(i + 2);
-                if ends.len().is_multiple_of(32) {
-                    job.check()?;
-                    job.update((ends.len() - 1) as u64)
-                }
-            }
-        }
+        frames.rewind()?;
+        let ends = index_frames(job, &mut frames)?;
         ensure!(ends.len() > 1, "Нет кадров предпросмотра");
         ensure!(
             ends.len() == times.len(),
@@ -160,22 +180,31 @@ impl Clip {
             duration,
             pos: 0.,
             _folder: folder,
-            audio,
+            audio: SamplesBuffer::new(2, 48000, audio),
+            region: None,
             frames,
             ends,
             texture: None,
             sink: None,
         })
     }
-    pub fn frame(&mut self, ctx: &egui::Context) -> Result<&TextureHandle> {
-        let i = self
-            .times
+    pub fn frame_index(&self) -> usize {
+        self.times
             .partition_point(|&v| v <= self.pos)
             .saturating_sub(1)
-            .min(self.ends.len() - 2);
+            .min(self.ends.len() - 2)
+    }
+    #[cfg(test)]
+    pub fn cache_bytes(&self) -> u64 {
+        self.frames.metadata().unwrap().len()
+    }
+    pub fn frame(&mut self, ctx: &egui::Context) -> Result<&TextureHandle> {
+        let i = self.frame_index();
         if self.texture.as_ref().is_none_or(|(last, _)| *last != i) {
-            let im =
-                image::load_from_memory(&self.frames[self.ends[i]..self.ends[i + 1]])?.into_rgb8();
+            self.frames.seek(SeekFrom::Start(self.ends[i] as u64))?;
+            let mut jpeg = vec![0; self.ends[i + 1] - self.ends[i]];
+            self.frames.read_exact(&mut jpeg)?;
+            let im = image::load_from_memory(&jpeg)?.into_rgb8();
             let pixels =
                 ColorImage::from_rgb([im.width() as usize, im.height() as usize], im.as_raw());
             if let Some((last, tex)) = &mut self.texture {
@@ -221,7 +250,7 @@ impl Clip {
                 .context("Нет устройства вывода звука")?;
             let sink = Sink::connect_new(stream.mixer());
             sink.pause();
-            sink.append(SamplesBuffer::new(2, 48000, self.audio.clone()));
+            sink.append(self.audio.clone());
             self.sink = Some((sink, stream));
             self.seek(self.pos)?;
         }
@@ -243,6 +272,46 @@ impl Clip {
         ensure!(self.settings.is_some(), "Сначала создайте эффект");
         export(&Job::default(), &self.file, to)
     }
+}
+pub(super) fn export_region(job: &Job, from: &Path, to: &Path, range: Range<f64>) -> Result<()> {
+    ensure!(
+        range.start >= 0. && range.end.is_finite() && range.end > range.start,
+        "Пустой участок"
+    );
+    ensure!(!to.exists(), "Выберите новое имя файла");
+    let dir = tempfile::tempdir_in(to.parent().context("Папка экспорта")?)?;
+    let path = dir.path().join("region.mp4");
+    let duration = range.end - range.start;
+    job.ffmpeg(
+        glitchbox::media_tool("ffmpeg")?
+            .args(["-v", "error", "-ss", &format!("{:.6}", range.start), "-i"])
+            .arg(from)
+            .args([
+                "-t",
+                &format!("{duration:.6}"),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0",
+                "-fps_mode",
+                "passthrough",
+                "-c:v",
+                "libx264",
+                "-crf",
+                "17",
+                "-c:a",
+                "aac",
+                "-ar",
+                "48000",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(&path),
+        "Экспорт участка",
+        Unit::Micros,
+        (duration * 1e6) as u64,
+    )?;
+    export(job, &path, to)
 }
 pub(super) fn export(job: &Job, from: &Path, to: &Path) -> Result<()> {
     use std::io::{Read, Write};
@@ -279,7 +348,7 @@ fn muted_playback_clock() {
     let sink = Sink::connect_new(stream.mixer());
     sink.pause();
     sink.set_volume(0.);
-    sink.append(SamplesBuffer::new(2, 48000, c.audio.clone()));
+    sink.append(c.audio.clone());
     c.sink = Some((sink, stream));
     c.toggle().unwrap();
     std::thread::sleep(Duration::from_millis(400));
@@ -294,4 +363,18 @@ fn muted_playback_clock() {
     c.tick();
     println!("after seek {}", c.pos);
     assert!(c.pos > 3.1 && c.pos < 4.);
+}
+
+#[test]
+fn jpeg_boundary_crosses_read_buffer() {
+    use std::io::Write;
+    let mut file = tempfile::tempfile().unwrap();
+    let n = 128 * 1024;
+    file.write_all(&vec![0; n - 1]).unwrap();
+    file.write_all(&[255, 217, 0, 255, 217]).unwrap();
+    file.rewind().unwrap();
+    assert_eq!(
+        index_frames(&Job::default(), &mut file).unwrap(),
+        vec![0, n + 1, n + 4]
+    );
 }

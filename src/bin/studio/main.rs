@@ -6,6 +6,7 @@ mod player;
 mod progress;
 mod project;
 mod recent;
+mod recovery;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -80,6 +81,7 @@ struct Work {
 struct Studio {
     logo: Option<egui::TextureHandle>,
     recent: recent::Recent,
+    recovery: recovery::Recovery,
     pending: Option<menu::Action>,
     closing: bool,
     document: Option<project::Document>,
@@ -106,6 +108,7 @@ impl Default for Studio {
         Self {
             logo: None,
             recent: Default::default(),
+            recovery: Default::default(),
             pending: None,
             closing: false,
             document: None,
@@ -214,6 +217,10 @@ impl Studio {
         let Some(clip) = &self.clip else { return };
         clip.pause();
         let src = clip.file.clone();
+        let range = clip
+            .region
+            .as_ref()
+            .map(|r| clip.times[r.start]..clip.times[r.end]);
         let token = Arc::new(Job::default());
         let job = token.clone();
         self.status = "Экспорт MP4...".into();
@@ -222,7 +229,11 @@ impl Studio {
             restore: None,
             token,
             handle: thread::spawn(move || {
-                player::export(&job, &src, &path)?;
+                if let Some(r) = range {
+                    player::export_region(&job, &src, &path, r)?
+                } else {
+                    player::export(&job, &src, &path)?
+                }
                 Ok(Done::Exported(path))
             }),
         });
@@ -247,6 +258,9 @@ impl Studio {
             }
             Ok(Done::Loaded(c)) => {
                 let mut c = *c;
+                if work.restore.is_some() || work.new_video {
+                    self.recovery.clear();
+                }
                 if let Some(restore) = work.restore {
                     Arc::into_inner(restore)
                         .expect("project loader finished")
@@ -451,7 +465,9 @@ impl Studio {
         }
     }
     fn preview(&mut self, ui: &mut Ui, w: f32, h: f32) -> Result<()> {
-        let view = rect(20., 82., w, h - 278.);
+        let rendered =
+            self.editor.is_none() && self.clip.as_ref().is_some_and(|c| c.settings.is_some());
+        let view = rect(20., 82., w, h - 278. - if rendered { 38. } else { 0. });
         ui.painter().rect_filled(view, 10, C::BLACK);
         let active = self
             .work
@@ -473,6 +489,20 @@ impl Studio {
             return Ok(());
         };
         c.tick();
+        if rendered && ui.is_enabled() && !ui.ctx().egui_wants_keyboard_input() {
+            let step = ui.input(|i| {
+                i.key_pressed(egui::Key::ArrowRight) as isize
+                    - i.key_pressed(egui::Key::ArrowLeft) as isize
+            });
+            if step != 0 {
+                c.pause();
+                let i = c
+                    .frame_index()
+                    .saturating_add_signed(step)
+                    .min(c.times.len() - 2);
+                c.seek(c.times[i])?;
+            }
+        }
         let tex = c.frame(ui.ctx())?;
         let size = tex.size_vec2();
         let dest = Rect::from_center_size(
@@ -503,6 +533,47 @@ impl Studio {
             );
         }
         if self.editor.is_none() {
+            if rendered {
+                let y = track.top() - 37.;
+                let last = c.times.len() - 1;
+                let frame = c.frame_index();
+                let mut span = c.region.clone().unwrap_or(0..last);
+                if button(ui, rect(20., y, 94., 30.), "От кадра", false, true) {
+                    c.pause();
+                    span.start = frame;
+                    if span.end <= frame {
+                        span.end = last;
+                    }
+                }
+                if button(ui, rect(120., y, 94., 30.), "До кадра", false, true) {
+                    c.pause();
+                    span.end = frame + 1;
+                    if span.start >= span.end {
+                        span.start = 0;
+                    }
+                }
+                if button(
+                    ui,
+                    rect(220., y, 100., 30.),
+                    "Весь ролик",
+                    false,
+                    c.region.is_some(),
+                ) {
+                    span = 0..last;
+                }
+                c.region = (span != (0..last)).then_some(span);
+                let label = if let Some(r) = &c.region {
+                    format!(
+                        "Экспорт  {} - {}   ({:.2} с)",
+                        clock(c.times[r.start]),
+                        clock(c.times[r.end]),
+                        c.times[r.end] - c.times[r.start]
+                    )
+                } else {
+                    "Экспорт всего ролика".to_owned()
+                };
+                text(ui, 330., y + 15., 13., LIME, label);
+            }
             let sx = |t: f64| track.left() + w * (t / c.duration) as f32;
             for e in &c.events {
                 let length = e.display_seconds();
@@ -516,6 +587,24 @@ impl Studio {
                     2,
                     effects::color(e.effect).gamma_multiply(0.8),
                 );
+            }
+            if let Some(r) = &c.region {
+                let left = sx(c.times[r.start]);
+                let right = sx(c.times[r.end]);
+                for (x, width) in [
+                    (track.left(), left - track.left()),
+                    (right, track.right() - right),
+                ] {
+                    ui.painter().rect_filled(
+                        rect(x, track.top(), width, track.height()),
+                        0,
+                        C::from_black_alpha(170),
+                    );
+                }
+                for x in [left, right] {
+                    ui.painter()
+                        .rect_filled(rect(x, track.top(), 2., track.height()), 0, LIME);
+                }
             }
             ui.painter()
                 .rect_filled(rect(sx(c.pos), track.top(), 2., track.height()), 0, WHITE);
@@ -644,7 +733,11 @@ impl Studio {
         if button(
             ui,
             rect(w - 166., 18., 146., 40.),
-            "Экспорт MP4",
+            if self.clip.as_ref().is_some_and(|c| c.region.is_some()) {
+                "Экспорт участка"
+            } else {
+                "Экспорт MP4"
+            },
             true,
             ready.is_some() && !stale && self.work.is_none() && self.editor.is_none(),
         ) && let Some(file) = rfd::FileDialog::new()
@@ -689,6 +782,7 @@ impl Studio {
         if let Err(e) = self.preview(ui, w - 358., h) {
             self.status = format!("{e:#}")
         }
+        self.autosave(ui.ctx());
         let status = if idle && !self.settings.can_generate() {
             "Выберите хотя бы один эффект в меню «Состав»."
         } else if stale && idle {
@@ -746,6 +840,7 @@ fn main() -> eframe::Result {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
             let mut app = Studio::default();
             app.recent = recent::Recent::load();
+            app.setup_recovery();
             if let Some(p) = std::env::args_os().nth(1) {
                 app.open(p.into())
             }

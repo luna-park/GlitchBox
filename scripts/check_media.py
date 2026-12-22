@@ -6,7 +6,7 @@ import tempfile
 
 GROUPS = {
     "STUDIO_INPUT": [
-        "player::muted_playback_clock", "tests::render_and_save", "tests::manual_edit_export",
+        "recovery::tests::recover_edits", "player::muted_playback_clock", "tests::render_and_save", "tests::manual_edit_export",
         "tests::regenerate_region", "tests::project_roundtrip", "tests::recent_menu_protects_edits",
         "tests::mixed_edit_project", "tests::random_insert_roundtrip", "tests::unified_mix_roundtrip",
         "tests::freeze_block_roundtrip", "tests::changing_to_mix_must_not_save_old_insert_plan_as_mix",

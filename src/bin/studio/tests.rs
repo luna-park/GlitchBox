@@ -1,6 +1,6 @@
 use super::*;
 
-fn click(ctx: &egui::Context, app: &mut Studio, x: f32, y: f32) {
+pub(super) fn click(ctx: &egui::Context, app: &mut Studio, x: f32, y: f32) {
     let pos = pos2(x, y);
     for state in [None, Some(true), Some(false)] {
         let mut events = vec![egui::Event::PointerMoved(pos)];
@@ -36,7 +36,7 @@ fn edit_controls() {
     click(&ctx, &mut app, 1075., 488.);
     assert_eq!(app.settings, default_mix());
 }
-fn wait(app: &mut Studio) {
+pub(super) fn wait(app: &mut Studio) {
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     while app.work.is_some() {
         assert!(std::time::Instant::now() < deadline);
@@ -151,6 +151,23 @@ fn render_and_save() {
             .collect::<Vec<_>>(),
         expected[1..]
     );
+    let start = edited.times[12];
+    let end = edited.times[48];
+    app.clip.as_mut().unwrap().seek(start).unwrap();
+    click(&ctx, &mut app, 60., 535.);
+    let c = app.clip.as_mut().unwrap();
+    c.seek(c.times[47]).unwrap();
+    click(&ctx, &mut app, 152., 535.);
+    assert_eq!(app.clip.as_ref().unwrap().region, Some(12..48));
+    let part = folder.path().join("part.mp4");
+    app.export(part.clone());
+    wait(&mut app);
+    assert!(part.exists(), "{}", app.status);
+    let (times, offset) = glitchbox::timeline(&Job::default(), part.to_str().unwrap()).unwrap();
+    assert_eq!(times.len(), 37);
+    assert!((times[36] - (end - start)).abs() < 0.002 && offset.abs() < 0.002);
+    click(&ctx, &mut app, 258., 535.);
+    assert!(app.clip.as_ref().unwrap().region.is_none());
     app.open(path.into());
     click(&ctx, &mut app, 980., 666.);
     wait(&mut app);
@@ -504,7 +521,7 @@ fn find_label(ctx: &egui::Context, app: &mut Studio, needle: &str) -> egui::Pos2
         .unwrap_or_else(|| panic!("missing {needle}: {labels:?}"))
         .1
 }
-fn press_label(ctx: &egui::Context, app: &mut Studio, needle: &str) {
+pub(super) fn press_label(ctx: &egui::Context, app: &mut Studio, needle: &str) {
     let p = find_label(ctx, app, needle);
     click(ctx, app, p.x, p.y);
 }
@@ -1119,6 +1136,8 @@ fn long_preview_reports_frame_progress_and_cancels() {
         observed.len()
     );
     assert!(observed.len() >= 2 && observed.windows(2).all(|pair| pair[0] < pair[1]));
+    println!("Disk preview cache: {} bytes", c.cache_bytes());
+    assert!(c.cache_bytes() > 0);
     c.seek(c.duration - 0.1).unwrap();
     c.frame(&ctx).unwrap();
     app.open(source);

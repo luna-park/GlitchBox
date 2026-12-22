@@ -195,6 +195,12 @@ impl Restore {
             "Проект открыт.".into()
         };
         app.clip = Some(clip);
+        if app.recovery.adopt(&self.doc.path) {
+            app.last_export = None;
+            app.document = None;
+            app.status = "Монтаж восстановлен. Сохраните его как новый проект.".into();
+            return;
+        }
         app.last_export = app.recent.export_name(&self.doc.path);
         app.document = Some(self.doc);
         app.remember_project();
@@ -226,6 +232,12 @@ impl Studio {
                 .is_none_or(|rendered| rendered == self.settings),
             "Настройки изменились. Сначала нажмите «Создать эффект» или верните настройки результата."
         );
+        self.snapshot_for_backup(destination)
+    }
+    pub(super) fn snapshot_for_backup(&self, destination: &Path) -> Result<Project> {
+        let clip = self.clip.as_ref().context("Нет видео")?;
+        // Never pair an existing render with unapplied changes to the effect controls.
+        let settings = clip.settings.unwrap_or(self.settings);
         let src = if clip.settings.is_some() {
             self.alternate.as_ref().context("Нет исходника")?
         } else {
@@ -243,14 +255,14 @@ impl Studio {
             source,
             sha256: src.sha256.clone(),
             frames: src.times.len() - 1,
-            settings: self.settings,
+            settings,
             cursor: clip.source_position().clamp(0., src.duration),
             blocks,
             selection: self.editor.as_ref().and_then(|e| e.selection.range.clone()),
             region_settings: self
                 .editor
                 .as_ref()
-                .map_or(self.settings, |e| e.selection.settings),
+                .map_or(settings, |e| e.selection.settings),
         };
         p.validate()?;
         Ok(p)
@@ -287,6 +299,7 @@ impl Studio {
             blocks: project.blocks.unwrap_or_default(),
             relocated: false,
         });
+        self.recovery.clear();
         self.on_project_saved(old.as_deref());
         self.remember_project();
         Ok(())

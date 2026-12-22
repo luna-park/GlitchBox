@@ -13,13 +13,16 @@ impl Studio {
     fn proceed(&mut self, ctx: &Context, action: Action) {
         match action {
             Action::New => {
+                self.recovery.clear();
                 let recent = std::mem::take(&mut self.recent);
                 *self = Self::default();
                 self.recent = recent;
+                self.setup_recovery();
                 self.status = "Новый проект. Откройте видео.".into();
             }
             Action::Open(path) => self.open(path),
             Action::Close => {
+                self.recovery.clear();
                 self.closing = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
@@ -152,6 +155,19 @@ impl Studio {
         let mut recent = None;
         egui::Popup::menu(&menu).show(|ui| {
             ui.set_min_width(215.);
+            for backup in &self.recovery.pending {
+                let path = &backup.path;
+                if ui
+                    .button(format!(
+                        "Восстановить {}",
+                        path.file_stem().unwrap_or_default().to_string_lossy()
+                    ))
+                    .clicked()
+                {
+                    recent = Some(path.clone());
+                    ui.close();
+                }
+            }
             for (caption, shortcut, enabled, flag) in [
                 ("Новый", "Ctrl+N", true, &mut new),
                 ("Открыть…", "Ctrl+O", true, &mut open),
@@ -166,7 +182,9 @@ impl Studio {
                     ui.close();
                 }
                 if shortcut == "Ctrl+O" {
-                    recent = self.recent_menu(ui);
+                    if recent.is_none() {
+                        recent = self.recent_menu(ui);
+                    }
                     ui.separator();
                 }
             }

@@ -11,7 +11,7 @@ const LIMIT: usize = 10;
 
 #[derive(Default)]
 pub(super) struct Recent {
-    file: Option<PathBuf>,
+    pub(super) file: Option<PathBuf>,
     pub(super) entries: Vec<PathBuf>,
 }
 

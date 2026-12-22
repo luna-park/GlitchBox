@@ -267,7 +267,17 @@ def smoke(folder, work):
     moved = work/"После переноса"
     require(folder.resolve().is_relative_to(work.resolve()) and not moved.exists(),
             "Invalid relocation path")
-    folder.rename(moved)
+    # Windows can briefly keep the extracted files open after the GUI exits.
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            folder.rename(moved)
+            break
+        except PermissionError as exc:
+            if (getattr(exc, "winerror", None) not in (5, 32)
+                    or moved.exists() or time.monotonic() >= deadline):
+                raise
+            time.sleep(0.25)
     launch(moved, work, env, second)
     history = json.loads((moved/"data/recent.json").read_bytes())
     require(list(map(Path, history)) == [second, test], "Lost portable history")

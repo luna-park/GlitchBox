@@ -96,19 +96,36 @@ impl Job {
         unit: Unit,
         total: u64,
     ) -> Result<Vec<u8>> {
+        self.ffmpeg_output(c, label, unit, total, None)
+    }
+
+    pub fn ffmpeg_output(
+        &self,
+        c: &mut Command,
+        label: &'static str,
+        unit: Unit,
+        total: u64,
+        output: Option<&mut std::fs::File>,
+    ) -> Result<Vec<u8>> {
         self.stage(label, unit, total);
         c.args(["-nostats", "-stats_period", "0.25", "-progress", "pipe:2"]);
-        self.execute(c, Some(unit), false)
+        self.execute(c, Some(unit), false, output)
     }
     pub(crate) fn probe(&self, c: &mut Command, frames: u64) -> Result<Vec<u8>> {
         self.stage("Чтение временных меток", Unit::Frames, frames);
-        self.execute(c, None, true)
+        self.execute(c, None, true, None)
     }
     pub fn run(&self, c: &mut Command) -> Result<Vec<u8>> {
-        self.execute(c, None, false)
+        self.execute(c, None, false, None)
     }
 
-    fn execute(&self, c: &mut Command, measure: Option<Unit>, probe: bool) -> Result<Vec<u8>> {
+    fn execute(
+        &self,
+        c: &mut Command,
+        measure: Option<Unit>,
+        probe: bool,
+        output: Option<&mut std::fs::File>,
+    ) -> Result<Vec<u8>> {
         self.check()?;
         #[cfg(windows)]
         {
@@ -126,7 +143,9 @@ impl Job {
         thread::scope(|scope| -> Result<Vec<u8>> {
             let out = scope.spawn(move || -> std::io::Result<Vec<u8>> {
                 let mut bytes = Vec::new();
-                if probe {
+                if let Some(file) = output {
+                    std::io::copy(&mut stdout, file)?;
+                } else if probe {
                     let mut reader = BufReader::new(stdout);
                     let mut count = 0;
                     loop {
