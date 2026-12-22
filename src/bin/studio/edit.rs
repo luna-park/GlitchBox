@@ -25,6 +25,7 @@ enum Pick {
 }
 #[derive(Default)]
 pub(super) struct Editor {
+    pub initial_visuals: glitchbox::Visuals,
     pick: Option<Pick>,
     pub selection: super::selection::Selection,
     state: State,
@@ -48,9 +49,11 @@ impl Editor {
             },
             ..Default::default()
         };
+        editor.initial_visuals = settings.visuals;
         editor.selection.settings = settings;
         editor
     }
+    #[cfg(test)]
     pub fn restore(
         blocks: Vec<Block>,
         settings: glitchbox::Settings,
@@ -58,6 +61,7 @@ impl Editor {
     ) -> Self {
         let mut editor = Self::default();
         editor.state.blocks = blocks;
+        editor.initial_visuals = settings.visuals;
         editor.selection.settings = settings;
         editor.selection.range = range;
         editor
@@ -208,7 +212,7 @@ impl Editor {
         self.state.blocks.insert(
             i,
             Block {
-                freeze: opts.freeze_for(effect),
+                freeze: opts.freeze_at(effect, start, end),
                 effect,
                 start,
                 end,
@@ -406,7 +410,7 @@ impl Editor {
                 };
                 let b = &mut self.state.blocks[i];
                 if b.effect != effect {
-                    b.freeze = self.selection.settings.freeze_for(effect);
+                    b.freeze = self.selection.settings.freeze_at(effect, b.start, b.end);
                 }
                 b.effect = effect;
                 if effect == Effect::Micro {
@@ -419,7 +423,7 @@ impl Editor {
             }
             if b.effect == Effect::Freeze {
                 let mut style = b.freeze;
-                effects::freeze_button(ui, x, &mut style, Some(b.end - b.start));
+                effects::freeze_button(ui, x, &mut style, Some(b.end - b.start), None);
                 if style != b.freeze {
                     let before = self.state.clone();
                     self.state.blocks[i].freeze = style;

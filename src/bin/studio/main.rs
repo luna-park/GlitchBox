@@ -65,6 +65,7 @@ fn clock(t: f64) -> String {
 
 enum Done {
     Loaded(Box<Clip>),
+    Project(Box<project::Opened>),
     Exported(PathBuf),
 }
 impl Done {
@@ -74,7 +75,6 @@ impl Done {
 }
 struct Work {
     new_video: bool,
-    restore: Option<Arc<project::Restore>>,
     token: Arc<Job>,
     handle: thread::JoinHandle<Result<Done>>,
 }
@@ -91,12 +91,14 @@ struct Studio {
     // Outside edit mode this holds the source. In edit mode it holds the previous render.
     alternate: Option<Clip>,
     editor: Option<edit::Editor>,
+    saved_edit: Option<(Settings, Option<std::ops::Range<usize>>)>,
     work: Option<Work>,
     settings: Settings,
     status: String,
 }
 fn default_mix() -> Settings {
     let mut settings = Settings {
+        random_freeze: true,
         effect: None,
         ..Default::default()
     };
@@ -117,6 +119,7 @@ impl Default for Studio {
             clip: None,
             alternate: None,
             editor: None,
+            saved_edit: None,
             work: None,
             settings: default_mix(),
             status: String::new(),
@@ -149,7 +152,6 @@ impl Studio {
         self.work = Some(Work {
             new_video: true,
             token,
-            restore: None,
             handle: thread::spawn(move || Clip::load(&job, &file, None).map(Done::loaded)),
         });
     }
@@ -157,7 +159,12 @@ impl Studio {
         let Some(c) = &self.clip else { return };
         c.pause();
         let pos = c.source_position();
-        self.editor = Some(edit::Editor::new(c, self.settings));
+        let mut editor = edit::Editor::new(c, self.settings);
+        if let Some((settings, range)) = self.saved_edit.clone() {
+            editor.selection.settings = settings;
+            editor.selection.range = range;
+        }
+        self.editor = Some(editor);
         if c.settings.is_some() {
             std::mem::swap(&mut self.clip, &mut self.alternate);
         }
@@ -168,7 +175,9 @@ impl Studio {
             "Воспроизводится исходник. Нажмите «Применить», чтобы увидеть результат.".into();
     }
     fn discard(&mut self) {
-        self.editor = None;
+        if let Some(editor) = self.editor.take() {
+            self.settings.visuals = editor.initial_visuals;
+        }
         if let Some(c) = &self.clip {
             c.pause()
         }
@@ -201,7 +210,6 @@ impl Studio {
         .into();
         self.work = Some(Work {
             new_video: false,
-            restore: None,
             token,
             handle: thread::spawn(move || {
                 if edits.is_some() {
@@ -226,7 +234,6 @@ impl Studio {
         self.status = "Экспорт MP4...".into();
         self.work = Some(Work {
             new_video: false,
-            restore: None,
             token,
             handle: thread::spawn(move || {
                 if let Some(r) = range {
@@ -256,17 +263,22 @@ impl Studio {
                 self.status = format!("Сохранено: {}", path.display());
                 self.remember_export(&path);
             }
+            Ok(Done::Project(opened)) => {
+                self.recovery.clear();
+                opened.install(self);
+            }
             Ok(Done::Loaded(c)) => {
                 let mut c = *c;
-                if work.restore.is_some() || work.new_video {
+                if work.new_video {
                     self.recovery.clear();
                 }
-                if let Some(restore) = work.restore {
-                    Arc::into_inner(restore)
-                        .expect("project loader finished")
-                        .install(self, c);
-                    return;
-                }
+                self.saved_edit = if c.settings.is_some() {
+                    self.editor
+                        .as_ref()
+                        .map(|e| (e.selection.settings, e.selection.range.clone()))
+                } else {
+                    None
+                };
                 if c.settings.is_none() {
                     if work.new_video {
                         self.document = None;
@@ -284,12 +296,7 @@ impl Studio {
                 }
                 let manual = self.editor.take().is_some();
                 if manual && let Some(src) = &self.alternate {
-                    let mut pos = src.pos;
-                    for e in &c.events {
-                        if e.source_s[1] <= src.pos {
-                            pos += e.added_seconds();
-                        }
-                    }
+                    let pos = c.output_position(src.pos);
                     c.pos = (pos - 0.5).max(0.).min(c.duration);
                 }
                 self.status = match c.settings {
@@ -467,7 +474,7 @@ impl Studio {
     fn preview(&mut self, ui: &mut Ui, w: f32, h: f32) -> Result<()> {
         let rendered =
             self.editor.is_none() && self.clip.as_ref().is_some_and(|c| c.settings.is_some());
-        let view = rect(20., 82., w, h - 278. - if rendered { 38. } else { 0. });
+        let view = rect(20., 118., w, h - 314. - if rendered { 38. } else { 0. });
         ui.painter().rect_filled(view, 10, C::BLACK);
         let active = self
             .work
@@ -706,6 +713,36 @@ impl Studio {
         if self.pending.is_some() {
             ui.disable();
         }
+        if self.work.is_none() && !self.editor.as_ref().is_some_and(|e| e.selection.busy()) {
+            effects::visuals(ui, &mut self.settings.visuals);
+            let v = self.settings.visuals;
+            if v.count() > 0 {
+                let scope = if v.whole {
+                    "Весь ролик"
+                } else {
+                    "Только блоки"
+                };
+                let strength = if v.strong { " / усилено" } else { "" };
+                text(ui, 268., 97., 14., LIME, format!("{scope}{strength}"));
+            }
+            let action = match self.clip.as_ref().map(|c| c.settings) {
+                Some(Some(old))
+                    if old != self.settings && Settings { visuals: v, ..old } == self.settings =>
+                {
+                    Some("Обновить картинку")
+                }
+                Some(None) if v.count() > 0 && v.whole && self.editor.is_none() => {
+                    Some("Без повторов")
+                }
+                _ => None,
+            };
+            if let Some(label) = action
+                && button(ui, rect(w - 500., 82., 162., 30.), label, true, true)
+            {
+                self.begin_edit();
+                self.start(true);
+            }
+        }
         let ready = self.clip.as_ref().and_then(|c| c.settings);
         let stale = ready.is_some_and(|s| s != self.settings);
         let available = self
@@ -786,7 +823,16 @@ impl Studio {
         let status = if idle && !self.settings.can_generate() {
             "Выберите хотя бы один эффект в меню «Состав»."
         } else if stale && idle {
-            "Показан прежний результат. Нажмите «Создать эффект» или «Вернуть»."
+            if ready.is_some_and(|old| {
+                Settings {
+                    visuals: self.settings.visuals,
+                    ..old
+                } == self.settings
+            }) {
+                "Нажмите «Обновить картинку», чтобы сохранить текущий монтаж, или «Вернуть» для отмены."
+            } else {
+                "Показан прежний результат. Нажмите «Создать эффект» или «Вернуть»."
+            }
         } else {
             &self.status
         };

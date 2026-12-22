@@ -1,6 +1,9 @@
 mod effect;
 mod freeze;
 pub use freeze::FreezeStyle;
+mod mosh;
+mod visuals;
+pub use visuals::Visuals;
 pub mod insert;
 pub use effect::Effect;
 mod job;
@@ -169,8 +172,14 @@ fn spans(events: &[Event], frames: usize) -> Vec<(usize, usize, Playback)> {
             continue;
         }
         parts.push((prev, e.end, Playback::Forward));
-        if e.effect == Effect::Freeze && e.freeze.count() > 0 {
-            parts.push((e.start, e.end, Playback::Animated(e.freeze, e.copies)));
+        // Datamosh is applied after assembly, so its switch must not change
+        // the underlying freeze frames or the audio fades between copies.
+        let style = FreezeStyle {
+            datamosh: false,
+            ..e.freeze
+        };
+        if e.effect == Effect::Freeze && !style.is_classic() {
+            parts.push((e.start, e.end, Playback::Animated(style, e.copies)));
             prev = e.end;
             continue;
         }
@@ -200,6 +209,7 @@ fn render(
     t: &[f64],
     sound: &str,
     events: &[Event],
+    visuals: Visuals,
 ) -> Result<()> {
     job.step("Подготовка монтажа");
     let parts = spans(events, t.len() - 1);
@@ -285,6 +295,14 @@ fn render(
         pairs += &format!("[V{i}][A{i}]");
     }
     graph += &format!("{pairs}concat=n={n}:v=1:a=1[v][a]");
+    let mosh = visuals.needs_mosh(events);
+    let scratch = mosh.then(tempfile::tempdir).transpose()?;
+    let intermediate = scratch.as_ref().map(|dir| dir.path().join("base.mp4"));
+    let video = if mosh {
+        "[v]"
+    } else {
+        visuals.append(&mut graph, events)
+    };
     let script = path.with_extension("filters");
     fs::write(&script, graph)?;
     let output_duration = t[t.len() - 1] + events.iter().map(Event::added_seconds).sum::<f64>();
@@ -299,7 +317,7 @@ fn render(
                 "-/filter_complex",
                 script.to_str().context("Путь к фильтрам")?,
                 "-map",
-                "[v]",
+                video,
                 "-map",
                 "[a]",
                 "-fps_mode",
@@ -309,19 +327,22 @@ fn render(
                 "-preset",
                 "veryfast",
                 "-crf",
-                "17",
+                if mosh { "0" } else { "17" },
                 "-c:a",
                 "aac",
                 "-b:a",
                 "192k",
             ])
-            .arg(path),
+            .arg(intermediate.as_deref().unwrap_or(path)),
         "Сборка видео",
         Unit::Micros,
         (output_duration * 1e6) as u64,
     );
     fs::remove_file(script)?;
     result?;
+    if let Some(base) = intermediate {
+        mosh::render(job, &base, path, visuals, events)?;
+    }
     Ok(())
 }
 
@@ -418,6 +439,7 @@ pub fn generate(
             &t,
             &sound,
             events,
+            settings.visuals,
         )?;
     }
     if compare {

@@ -99,6 +99,10 @@ impl Mix {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub struct Settings {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub random_freeze: bool,
+    #[serde(default, skip_serializing_if = "crate::Visuals::is_default")]
+    pub visuals: crate::Visuals,
     #[serde(default, skip_serializing_if = "crate::FreezeStyle::is_classic")]
     pub freeze: crate::FreezeStyle,
     #[serde(default)]
@@ -126,6 +130,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             freeze: Default::default(),
+            random_freeze: false,
+            visuals: Default::default(),
             mix: Mix::default(),
             effect: default_effect(),
             insert: Default::default(),
@@ -149,6 +155,14 @@ impl Settings {
             self.mix.freeze
         } else {
             self.freeze
+        }
+    }
+    pub fn freeze_at(self, e: Effect, start: usize, end: usize) -> crate::FreezeStyle {
+        let style = self.freeze_for(e);
+        if self.random_freeze && e == Effect::Freeze {
+            crate::freeze::StylePicker::new(self.seed ^ start as u64).pick(style, end - start)
+        } else {
+            style
         }
     }
     pub fn uses_inserts(&self) -> bool {
@@ -233,6 +247,7 @@ fn plan_between(
     let mut offset = 0.;
     let mut events = vec![];
     // Independent RNG keeps candidate positions stable when switching effects.
+    let mut styles = crate::freeze::StylePicker::new(seed ^ first as u64);
     let mut mix_seed = seed ^ 0x7f4a7c15;
     let mut order: Vec<_> = settings.mix.local().collect();
     for slot in 0..slots {
@@ -319,6 +334,9 @@ fn plan_between(
             })
             .max_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((_, mut e)) = best {
+            if settings.random_freeze && effect == Effect::Freeze {
+                e.freeze = styles.pick(e.freeze, e.end - e.start);
+            }
             // Score the syllable in context before reducing it to a micro-repeat.
             if effect == Effect::Micro {
                 let n = settings.micro_frames.min(e.end - e.start);
@@ -422,5 +440,63 @@ fn seeded_mix_preserves_full_groups_and_offsets() {
             let passes = if e.effect == Effect::Reverse { 2 } else { 1 };
             shift += (t[e.end] - t[e.start]) * (passes * e.copies) as f64;
         }
+    }
+}
+
+#[test]
+fn freeze_styles_have_a_separate_seeded_sequence() {
+    let signals = Signals {
+        vad: vec![1.; 2000],
+        poses: vec![],
+        curves: vec![],
+        rms: vec![0.1; 3200],
+    };
+    let t: Vec<_> = (0..=1600).map(|i| i as f64 / 25.).collect();
+    for effect in [Some(Effect::Freeze), None] {
+        let mut settings = Settings {
+            mode: 'E',
+            effect,
+            interval: 2,
+            seed: 42,
+            freeze: crate::FreezeStyle::all(),
+            ..Default::default()
+        };
+        settings.mix.freeze = settings.freeze;
+        settings.mix.random_insert = false;
+        let fixed = plan(&signals, &t, settings);
+        settings.random_freeze = true;
+        let mut varied = plan(&signals, &t, settings);
+        assert_eq!(varied, plan(&signals, &t, settings));
+        let styles = |events: &[Event]| {
+            events
+                .iter()
+                .filter(|e| e.effect == Effect::Freeze)
+                .map(|e| e.freeze)
+                .collect::<Vec<_>>()
+        };
+        let choices = styles(&varied);
+        assert!(choices.len() >= 8 && choices.windows(2).all(|pair| pair[0] != pair[1]));
+        assert!(
+            choices
+                .iter()
+                .all(|s| s.audio && (1..=2).contains(&s.visual_count()))
+        );
+        assert_ne!(
+            choices,
+            styles(&plan(
+                &signals,
+                &t,
+                Settings {
+                    seed: 43,
+                    ..settings
+                }
+            ))
+        );
+        for e in &mut varied {
+            if e.effect == Effect::Freeze {
+                e.freeze = settings.freeze;
+            }
+        }
+        assert_eq!(varied, fixed);
     }
 }

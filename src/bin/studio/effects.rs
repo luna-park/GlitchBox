@@ -99,7 +99,7 @@ pub fn settings(ui: &mut Ui, x: f32, s: &mut Settings) {
         s.micro_frames = frames;
     }
     if s.effect == Some(Effect::Freeze) {
-        freeze_button(ui, x, &mut s.freeze, None);
+        freeze_button(ui, x, &mut s.freeze, None, Some(&mut s.random_freeze));
     }
     if s.effect.is_none() {
         let title = format!("Состав {}/5", s.mix.count());
@@ -138,9 +138,11 @@ fn mix_controls(ui: &mut Ui, s: &mut Settings) {
             }
         });
         if effect == Effect::Freeze && s.mix.speech[i] {
-            egui::CollapsingHeader::new(format!("Стиль Freeze ({}/5)", s.mix.freeze.count()))
+            egui::CollapsingHeader::new(format!("Стиль Freeze ({}/6)", s.mix.freeze.count()))
                 .id_salt("mix-freeze")
-                .show(ui, |ui| freeze_controls(ui, &mut s.mix.freeze, None));
+                .show(ui, |ui| {
+                    freeze_controls(ui, &mut s.mix.freeze, None, Some(&mut s.random_freeze))
+                });
         }
     }
     ui.separator();
@@ -287,8 +289,14 @@ pub fn insert_panel(ui: &mut Ui, x: f32, s: &mut Settings) {
     );
 }
 use glitchbox::FreezeStyle;
-pub fn freeze_button(ui: &mut Ui, x: f32, style: &mut FreezeStyle, frames: Option<usize>) {
-    let caption = format!("Стиль {}/5", style.count());
+pub fn freeze_button(
+    ui: &mut Ui,
+    x: f32,
+    style: &mut FreezeStyle,
+    frames: Option<usize>,
+    random: Option<&mut bool>,
+) {
+    let caption = format!("Стиль {}/6", style.count());
     let r = ui.place(
         rect(x + 162., 94., 100., 36.),
         egui::Button::new(
@@ -304,13 +312,18 @@ pub fn freeze_button(ui: &mut Ui, x: f32, style: &mut FreezeStyle, frames: Optio
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_min_width(230.);
-            freeze_controls(ui, style, frames);
+            freeze_controls(ui, style, frames, random);
             if ui.button("Готово").clicked() {
                 ui.close()
             }
         });
 }
-fn freeze_controls(ui: &mut Ui, style: &mut FreezeStyle, frames: Option<usize>) {
+fn freeze_controls(
+    ui: &mut Ui,
+    style: &mut FreezeStyle,
+    frames: Option<usize>,
+    random: Option<&mut bool>,
+) {
     ui.horizontal(|ui| {
         if ui
             .button("Classic")
@@ -328,6 +341,10 @@ fn freeze_controls(ui: &mut Ui, style: &mut FreezeStyle, frames: Option<usize>) 
         }
     });
     ui.separator();
+    if let Some(flag) = random {
+        ui.checkbox(flag,"Случайные сочетания").on_hover_text("Seed задаёт один или два визуальных стиля. Настройка Audio действует на все остановки.");
+        ui.separator();
+    }
     ui.checkbox(&mut style.jitter, "Jitter / дрожание");
     ui.checkbox(&mut style.ping_pong, "Loop / туда и обратно")
         .on_hover_text("Последние три кадра двигаются туда и обратно. Звук включается отдельно.");
@@ -336,6 +353,60 @@ fn freeze_controls(ui: &mut Ui, style: &mut FreezeStyle, frames: Option<usize>) 
     }
     ui.checkbox(&mut style.zoom, "Zoom / приближение");
     ui.checkbox(&mut style.glitch, "Glitch / сдвиг полос и RGB");
+    ui.checkbox(&mut style.datamosh, "Datamosh / перенос движения")
+        .on_hover_text(
+            "Тот же Datamosh, что в визуальных эффектах. Действует только на этот Freeze.",
+        );
+    ui.separator();
     ui.checkbox(&mut style.audio, "Audio / петля голоса")
-        .on_hover_text("Повтор звучного отрезка до 32 мс");
+        .on_hover_text("Повтор звучного отрезка до 32 мс. Случайные сочетания не меняют звук.");
+}
+
+pub fn visuals(ui: &mut Ui, v: &mut glitchbox::Visuals) {
+    let label = format!("Визуальные эффекты  {} / 4  ⏷", v.count());
+    let response = ui.place(
+        rect(20., 82., 235., 30.),
+        egui::Button::new(RichText::new(label).size(15.).color(if v.count() > 0 {
+            LIME
+        } else {
+            WHITE
+        }))
+        .fill(CONTROL)
+        .min_size(egui::vec2(235., 30.)),
+    );
+    egui::Popup::menu(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(268.);
+            for (flag, name, hint) in [
+                (&mut v.rgb, "RGB Split", "Сдвиг красного и синего каналов"),
+                (
+                    &mut v.vhs,
+                    "VHS",
+                    "Цветовые помехи, зерно и строки развёртки",
+                ),
+                (
+                    &mut v.datamosh,
+                    "Datamosh",
+                    "Повтор движения P-кадров растягивает фрагменты предыдущего изображения",
+                ),
+                (
+                    &mut v.digital,
+                    "Цифровые помехи",
+                    "Движущиеся полосы со сдвигом изображения",
+                ),
+            ] {
+                ui.checkbox(flag, name).on_hover_text(hint);
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut v.whole, false, "Только блоки");
+                ui.selectable_value(&mut v.whole, true, "Весь ролик");
+            });
+            ui.checkbox(&mut v.strong, "Усилить")
+                .on_hover_text("Усиливает также Datamosh в стилях Freeze");
+            if ui.button("Сбросить визуальные эффекты").clicked() {
+                *v = Default::default();
+            }
+        });
 }

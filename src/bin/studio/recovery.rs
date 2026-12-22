@@ -187,7 +187,7 @@ mod tests {
             "{}",
             restored.status
         );
-        assert_eq!(restored.editor.as_ref().unwrap().blocks(), blocks);
+        assert_eq!(crate::tests::playback_blocks(&restored), blocks);
         restored
             .save_project(&tmp.path().join("recovered.mhr"), false)
             .unwrap();

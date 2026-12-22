@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 
 GROUPS = {
+    "SYNTHETIC": ["tests::visual_render_roundtrip", "tests::datamosh_scene_cut", "tests::same_datamosh_for_style_and_filter"],
     "STUDIO_INPUT": [
         "recovery::tests::recover_edits", "player::muted_playback_clock", "tests::render_and_save", "tests::manual_edit_export",
         "tests::regenerate_region", "tests::project_roundtrip", "tests::recent_menu_protects_edits",
@@ -17,6 +18,8 @@ GROUPS = {
 
 
 def unavailable(key):
+    if key == "SYNTHETIC":
+        return None
     source = os.getenv(key)
     if not source or not Path(source).is_file():
         return f"set {key} to an existing file"

@@ -1,6 +1,6 @@
 [package]
 name = "glitchbox"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 authors = ["luna-park discoteque"]
 repository = "https://github.com/luna-park/GlitchBox"

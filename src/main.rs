@@ -2,7 +2,33 @@ use anyhow::{Result, ensure};
 use glitchbox::{Job, Settings, generate, review};
 use std::{env, path::Path};
 fn main() -> Result<()> {
-    let a: Vec<_> = env::args().collect();
+    let mut a: Vec<_> = env::args().collect();
+    let mut visuals = glitchbox::Visuals::default();
+    if matches!(a.get(1).map(String::as_str), Some("generate" | "insert"))
+        && let Some(flags) = a.last().and_then(|x| x.strip_prefix("--fx="))
+    {
+        for flag in flags.split(',') {
+            match flag {
+                "rgb" => visuals.rgb = true,
+                "vhs" => visuals.vhs = true,
+                "datamosh" => visuals.datamosh = true,
+                "digital" => visuals.digital = true,
+                "whole" => visuals.whole = true,
+                "strong" => visuals.strong = true,
+                _ => anyhow::bail!("Unknown --fx option: {flag}"),
+            }
+        }
+        ensure!(
+            visuals.count() > 0
+                || (a[1] == "generate"
+                    && visuals.strong
+                    && !visuals.whole
+                    && a.get(12)
+                        .is_some_and(|names| names.split(',').any(|name| name == "datamosh"))),
+            "--fx requires at least one visual effect"
+        );
+        a.pop();
+    }
     if a.len() == 3 && a[1] == "review" {
         return review::create(Path::new(&a[2]));
     }
@@ -13,7 +39,7 @@ fn main() -> Result<()> {
         };
         ensure!(
             a.len() == 11,
-            "insert INPUT NEW_DIRECTORY SEED DURATION_MS PROBABILITY GAP_MS MODES keep|extend sound|mute"
+            "insert INPUT NEW_DIRECTORY SEED DURATION_MS PROBABILITY GAP_MS MODES keep|extend sound|mute [--fx=LIST]"
         );
         let mut o = Options {
             duration_ms: a[5].parse()?,
@@ -39,6 +65,7 @@ fn main() -> Result<()> {
         o.extend = a[9] == "extend";
         o.sound = a[10] == "sound";
         let settings = Settings {
+            visuals,
             effect: Some(Effect::Insert(Default::default())),
             insert: o,
             seed: a[4].parse()?,
@@ -50,9 +77,10 @@ fn main() -> Result<()> {
     let compare = (4..=5).contains(&a.len()) && a[1] == "compare";
     ensure!(
         compare || ((9..=13).contains(&a.len()) && a[1] == "generate"),
-        "Usage: compare INPUT NEW_DIRECTORY [SEED] | generate INPUT NEW_DIRECTORY SEED MODE INTERVAL_S COPIES LENGTH_MS [stutter|micro|freeze|reverse|mix] [MICRO_FRAMES] [MIX_TYPES|all] [FREEZE_STYLES] | insert INPUT NEW_DIRECTORY SEED DURATION_MS PROBABILITY GAP_MS MODES keep|extend sound|mute | review DIRECTORY"
+        "Usage: compare INPUT NEW_DIRECTORY [SEED] | generate INPUT NEW_DIRECTORY SEED MODE INTERVAL_S COPIES LENGTH_MS [stutter|micro|freeze|reverse|mix] [MICRO_FRAMES] [MIX_TYPES|all] [FREEZE_STYLES] [--fx=LIST] | insert INPUT NEW_DIRECTORY SEED DURATION_MS PROBABILITY GAP_MS MODES keep|extend sound|mute [--fx=LIST] | review DIRECTORY"
     );
     let mut settings = Settings {
+        visuals,
         seed: a.get(4).map_or(Ok(42), |v| v.parse())?,
         ..Default::default()
     };
@@ -95,14 +123,20 @@ fn main() -> Result<()> {
             for name in names.split(',') {
                 match name {
                     "classic" if names == "classic" => {}
+                    "random" => settings.random_freeze = true,
                     "jitter" => style.jitter = true,
                     "loop" => style.ping_pong = true,
                     "zoom" => style.zoom = true,
                     "glitch" => style.glitch = true,
                     "audio" => style.audio = true,
+                    "datamosh" => style.datamosh = true,
                     _ => anyhow::bail!("Unknown Freeze style: {name}"),
                 }
             }
+            ensure!(
+                !settings.random_freeze || style.count() > 0,
+                "random requires at least one Freeze style"
+            );
             if settings.effect.is_none() {
                 settings.mix.freeze = style
             } else {

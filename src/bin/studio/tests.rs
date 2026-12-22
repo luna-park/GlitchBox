@@ -44,6 +44,20 @@ pub(super) fn wait(app: &mut Studio) {
         app.finish();
     }
 }
+pub(super) fn playback_blocks(app: &Studio) -> Vec<glitchbox::manual::Block> {
+    assert!(
+        app.editor.is_none() && app.alternate.is_some(),
+        "{}",
+        app.status
+    );
+    let clip = app.clip.as_ref().unwrap();
+    assert_eq!(clip.settings, Some(app.settings));
+    clip.events
+        .iter()
+        .map(glitchbox::manual::Block::from)
+        .collect()
+}
+
 #[test]
 #[ignore = "Requires STUDIO_INPUT, local models and FFmpeg"]
 fn render_and_save() {
@@ -91,6 +105,7 @@ fn render_and_save() {
         .collect();
     let event = &c.events[0];
     let src_time = event.source_s[0] + 0.01;
+    let saved_time = event.first_insert_s + 0.01;
     c.pos = event.first_insert_s + 0.01;
     let history = folder.path().join("recent.json");
     app.recent = recent::Recent::read(history.clone());
@@ -128,10 +143,10 @@ fn render_and_save() {
     );
     from_auto.open(path_auto);
     wait(&mut from_auto);
-    assert_eq!(from_auto.editor.as_ref().unwrap().blocks(), expected);
+    assert_eq!(playback_blocks(&from_auto), expected);
     assert_eq!(from_auto.settings, app.settings);
     assert_eq!(from_auto.suggested_export_name(), "Версия 2.финал.mp4");
-    assert!((from_auto.clip.as_ref().unwrap().pos - src_time).abs() < 0.0001);
+    assert!((from_auto.clip.as_ref().unwrap().pos - saved_time).abs() < 0.0001);
     drop(from_auto);
     click(&ctx, &mut app, 770., 40.);
     assert_eq!(app.editor.as_ref().unwrap().blocks(), expected);
@@ -451,6 +466,9 @@ fn project_roundtrip() {
     let mut restored = Studio::default();
     restored.open(path.clone());
     wait(&mut restored);
+    assert_eq!(playback_blocks(&restored), expected);
+    assert!(!restored.dirty());
+    click(&ctx, &mut restored, 770., 40.);
     let editor = restored
         .editor
         .as_ref()
@@ -470,13 +488,13 @@ fn project_roundtrip() {
     assert_eq!(result.events.len(), 1, "{}", restored.status);
     let e = &result.events[0];
     result.pos = e.first_insert_s + 0.01;
-    let wanted = e.source_s[0] + 0.01;
+    let wanted = result.pos;
     let final_path = moved.join("готовый.mhr");
     restored.save_project(&final_path, false).unwrap();
     let mut reopened = Studio::default();
     reopened.open(final_path.clone());
     wait(&mut reopened);
-    assert_eq!(reopened.editor.as_ref().unwrap().blocks(), expected);
+    assert_eq!(playback_blocks(&reopened), expected);
     assert!((reopened.clip.as_ref().unwrap().pos - wanted).abs() < 0.00001);
     let bad = moved.join("bad.mhr");
     let mut changed = data;
@@ -486,7 +504,7 @@ fn project_roundtrip() {
     wait(&mut reopened);
     assert!(reopened.status.contains("отличается"));
     assert_eq!(reopened.document.as_ref().unwrap().path, final_path);
-    assert_eq!(reopened.editor.as_ref().unwrap().blocks(), expected);
+    assert_eq!(playback_blocks(&reopened), expected);
     println!(
         "Draft: {} bytes, {} blocks, restored result cursor {:.4}",
         bytes.len(),
@@ -725,9 +743,8 @@ fn mixed_edit_project() {
     let mut restored = Studio::default();
     restored.open(file);
     wait(&mut restored);
-    assert_eq!(restored.editor.as_ref().unwrap().blocks(), blocks);
-    click(&ctx, &mut restored, 980., 676.);
-    wait(&mut restored);
+    assert_eq!(playback_blocks(&restored), blocks);
+
     let c = restored.clip.as_mut().unwrap();
     assert_eq!(
         c.events.iter().map(Block::from).collect::<Vec<_>>(),
@@ -810,9 +827,8 @@ fn random_insert_roundtrip() {
     let mut restored = Studio::default();
     restored.open(path);
     wait(&mut restored);
-    assert_eq!(blocks(&restored), saved);
-    click(&ctx, &mut restored, 980., 676.);
-    wait(&mut restored);
+    assert_eq!(playback_blocks(&restored), saved);
+
     let c = restored.clip.as_ref().unwrap();
     assert_eq!(
         c.times.len(),
@@ -901,9 +917,8 @@ fn unified_mix_roundtrip() {
     loaded.open(path);
     wait(&mut loaded);
     assert_eq!(loaded.settings, app.settings);
-    assert_eq!(loaded.editor.as_ref().unwrap().blocks(), expected);
-    click(&ctx, &mut loaded, 980., 676.);
-    wait(&mut loaded);
+    assert_eq!(playback_blocks(&loaded), expected);
+
     let out = loaded.clip.as_ref().unwrap();
     assert_eq!(out.times.len(), frames);
     out.save(&folder.path().join("unified.mp4")).unwrap();
@@ -916,22 +931,26 @@ fn freeze_controls_can_be_combined_and_reset() {
     press_label(&ctx, &mut app, "Freeze");
     assert_eq!(app.settings.freeze.count(), 0);
     click(&ctx, &mut app, 1060., 110.);
+    assert!(app.settings.random_freeze);
+    press_label(&ctx, &mut app, "Случайные сочетания");
+    assert!(!app.settings.random_freeze);
     for name in [
         "Jitter / дрожание",
         "Loop / туда и обратно",
         "Zoom / приближение",
         "Glitch / сдвиг полос и RGB",
         "Audio / петля голоса",
+        "Datamosh / перенос движения",
     ] {
         press_label(&ctx, &mut app, name);
     }
-    assert_eq!(app.settings.freeze.count(), 5);
+    assert_eq!(app.settings.freeze.count(), 6);
     press_label(&ctx, &mut app, "Classic");
     assert_eq!(app.settings.freeze.count(), 0);
     press_label(&ctx, &mut app, "Сбой сигнала");
     assert_eq!(app.settings.freeze, glitchbox::FreezeStyle::signal());
     press_label(&ctx, &mut app, "Готово");
-    assert_eq!(app.settings.mix.freeze.count(), 5);
+    assert_eq!(app.settings.mix.freeze.count(), 6);
 }
 #[test]
 #[ignore = "Requires STUDIO_INPUT pointing at a short video with audio and FFmpeg"]
@@ -950,12 +969,13 @@ fn freeze_block_roundtrip() {
     press_label(&ctx, &mut app, "Сбой сигнала");
     press_label(&ctx, &mut app, "Loop / туда и обратно");
     press_label(&ctx, &mut app, "Zoom / приближение");
+    press_label(&ctx, &mut app, "Datamosh / перенос движения");
     press_label(&ctx, &mut app, "Готово");
     let block = |app: &Studio| app.editor.as_ref().unwrap().blocks()[0];
     let expected = block(&app);
-    assert_eq!(expected.freeze.count(), 5);
+    assert_eq!(expected.freeze.count(), 6);
     click(&ctx, &mut app, 920., 220.);
-    assert_eq!(block(&app).freeze.count(), 4);
+    assert_eq!(block(&app).freeze.count(), 5);
     click(&ctx, &mut app, 1070., 220.);
     assert_eq!(block(&app), expected);
     let dir = tempfile::tempdir().unwrap();
@@ -964,10 +984,10 @@ fn freeze_block_roundtrip() {
     let mut restored = Studio::default();
     restored.open(path);
     wait(&mut restored);
-    assert_eq!(block(&restored), expected);
-    click(&ctx, &mut restored, 980., 676.);
-    wait(&mut restored);
+    assert_eq!(playback_blocks(&restored), vec![expected]);
+
     let c = restored.clip.as_ref().unwrap();
+    assert!(expected.freeze.datamosh && expected.freeze.audio);
     assert_eq!(
         c.times.len(),
         original + (expected.end - expected.start) * expected.copies,
@@ -983,11 +1003,17 @@ fn mix_freeze_styles_stay_open() {
     let ctx = egui::Context::default();
     app.settings.effect = None;
     click(&ctx, &mut app, 1070., 111.);
-    press_label(&ctx, &mut app, "Стиль Freeze (5/5)");
+    press_label(&ctx, &mut app, "Стиль Freeze (6/6)");
+    press_label(&ctx, &mut app, "Случайные сочетания");
+    assert!(!app.settings.random_freeze);
+    press_label(&ctx, &mut app, "Случайные сочетания");
+    assert!(app.settings.random_freeze);
     press_label(&ctx, &mut app, "Classic");
     assert_eq!(app.settings.mix.freeze.count(), 0);
     press_label(&ctx, &mut app, "Zoom / приближение");
     assert!(app.settings.mix.freeze.zoom);
+    press_label(&ctx, &mut app, "Datamosh / перенос движения");
+    assert!(app.settings.mix.freeze.datamosh);
     press_label(&ctx, &mut app, "Сбой сигнала");
     assert_eq!(app.settings.mix.freeze, glitchbox::FreezeStyle::signal());
     assert_eq!(app.settings.freeze.count(), 0);
@@ -1010,7 +1036,7 @@ fn reset_in_mix_restores_every_freeze_style() {
     let s = app.settings;
     assert_eq!(s.effect, None);
     assert_eq!(s.mix.count(), 5);
-    assert_eq!(s.freeze_for(glitchbox::Effect::Freeze).count(), 5);
+    assert_eq!(s.freeze_for(glitchbox::Effect::Freeze).count(), 6);
     assert_eq!(
         (s.mode, s.interval, s.copies, s.millis, s.seed),
         ('D', 4, 0, 0, 42)
@@ -1018,7 +1044,7 @@ fn reset_in_mix_restores_every_freeze_style() {
     assert_eq!(s.insert, Settings::default().insert);
     assert!(s.can_generate());
     click(&ctx, &mut app, 1070., 111.);
-    find_label(&ctx, &mut app, "Стиль Freeze (5/5)");
+    find_label(&ctx, &mut app, "Стиль Freeze (6/6)");
 }
 #[test]
 #[ignore = "Requires STUDIO_PROJECT and STUDIO_EXPORT_DIR with a new directory"]
@@ -1030,15 +1056,25 @@ fn apply_saved_mix() {
     let p: serde_json::Value = serde_json::from_slice(&raw).unwrap();
     let blocks: Vec<Block> = serde_json::from_value(p["blocks"].clone()).unwrap();
     let mut app = Studio::default();
-    let ctx = egui::Context::default();
     app.open(src.clone());
     wait(&mut app);
-    assert!(app.editor.is_some(), "{}", app.status);
     assert_eq!(app.settings.effect, None);
-    assert_eq!(app.editor.as_ref().unwrap().blocks(), blocks);
-    click(&ctx, &mut app, 980., 676.);
-    wait(&mut app);
-    assert!(app.editor.is_none(), "{}", app.status);
+    assert_eq!(playback_blocks(&app), blocks);
+    assert!(!app.dirty());
+    let ctx = egui::Context::default();
+    let result = app.clip.as_mut().unwrap();
+    let start = result
+        .events
+        .first()
+        .map_or(0., |e| (e.first_insert_s - 0.05).max(0.));
+    result.seek(start).unwrap();
+    click(&ctx, &mut app, 64., 660.);
+    assert!(app.clip.as_ref().unwrap().playing(), "{}", app.status);
+    thread::sleep(Duration::from_millis(300));
+    click(&ctx, &mut app, 64., 660.);
+    let shown = app.clip.as_ref().unwrap();
+    assert!(!shown.playing() && shown.pos > start + 0.05);
+    assert!(!app.alternate.as_ref().unwrap().playing());
     let c = app.clip.as_ref().unwrap();
     assert_eq!(c.events.iter().map(Block::from).collect::<Vec<_>>(), blocks);
     let inserts = c
@@ -1153,7 +1189,8 @@ fn startup_matches_reset_in_mix() {
     let initial = app.settings;
     assert_eq!(initial.effect, None);
     assert_eq!(initial.mix.count(), 5);
-    assert_eq!(initial.mix.freeze.count(), 5);
+    assert_eq!(initial.mix.freeze.count(), 6);
+    assert!(initial.random_freeze);
     assert_eq!(initial.mode, 'D');
     assert_eq!(initial.seed, 42);
     app.settings.mix.freeze = Default::default();
@@ -1188,6 +1225,323 @@ fn relocated_preferences() {
     assert_eq!(app.recent.entries.first(), Some(&path));
     app.open(path);
     wait(&mut app);
-    assert!(app.editor.is_some(), "{}", app.status);
+    assert!(!playback_blocks(&app).is_empty());
     assert_eq!(app.suggested_export_name(), "Перенос.mp4");
+}
+
+#[test]
+fn visual_menu() {
+    let ctx = egui::Context::default();
+    let mut app = Studio::default();
+    click(&ctx, &mut app, 115., 96.);
+    for label in [
+        "RGB Split",
+        "VHS",
+        "Datamosh",
+        "Цифровые помехи",
+        "Весь ролик",
+        "Усилить",
+    ] {
+        press_label(&ctx, &mut app, label);
+    }
+    let v = app.settings.visuals;
+    assert!(v.count() == 4 && v.whole && v.strong);
+    press_label(&ctx, &mut app, "Сбросить визуальные эффекты");
+    assert_eq!(app.settings, default_mix());
+}
+
+#[test]
+#[ignore = "Requires FFmpeg and FFprobe"]
+fn visual_render_roundtrip() {
+    use glitchbox::{Visuals, manual::Block};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("input.mp4");
+    let job = Job::default();
+    job.run(
+        glitchbox::media_tool("ffmpeg")
+            .unwrap()
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=25:duration=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=2",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&path),
+    )
+    .unwrap();
+    let blocks = vec![Block {
+        start: 10,
+        end: 15,
+        copies: 2,
+        effect: glitchbox::Effect::Stutter,
+        freeze: Default::default(),
+    }];
+    let mut app = Studio::default();
+    app.open(path.clone());
+    wait(&mut app);
+    let ctx = egui::Context::default();
+    click(&ctx, &mut app, 115., 96.);
+    press_label(&ctx, &mut app, "RGB Split");
+    press_label(&ctx, &mut app, "Весь ролик");
+    click(&ctx, &mut app, 300., 175.);
+    click(&ctx, &mut app, 730., 96.);
+    wait(&mut app);
+    let solo = app.clip.as_ref().unwrap();
+    assert_eq!(solo.settings, Some(app.settings), "{}", app.status);
+    assert_eq!(solo.times.len(), 51);
+    assert!(solo.events.is_empty());
+    app.begin_edit();
+    app.settings.visuals.vhs = true;
+    app.discard();
+    assert!(!app.settings.visuals.vhs);
+    app.open(path);
+    wait(&mut app);
+    app.settings.visuals = Default::default();
+    app.editor = Some(edit::Editor::restore(blocks.clone(), app.settings, None));
+    app.start(true);
+    wait(&mut app);
+    let decode = |app: &Studio| {
+        let c = app.clip.as_ref().unwrap();
+        assert_eq!(c.times.len(), 61, "{}", app.status);
+        let data = job
+            .run(
+                glitchbox::media_tool("ffmpeg")
+                    .unwrap()
+                    .args(["-v", "error", "-i"])
+                    .arg(&c.file)
+                    .args(["-pix_fmt", "rgb24", "-f", "rawvideo", "-"]),
+            )
+            .unwrap();
+        let audio = job
+            .run(
+                glitchbox::media_tool("ffmpeg")
+                    .unwrap()
+                    .args(["-v", "error", "-i"])
+                    .arg(&c.file)
+                    .args(["-map", "0:a:0", "-c:a", "copy", "-f", "adts", "-"]),
+            )
+            .unwrap();
+        (data, audio)
+    };
+    let (clean, audio) = decode(&app);
+    let ctx = egui::Context::default();
+    for fx in [
+        Visuals {
+            rgb: true,
+            ..Default::default()
+        },
+        Visuals {
+            vhs: true,
+            ..Default::default()
+        },
+        Visuals {
+            datamosh: true,
+            ..Default::default()
+        },
+        Visuals {
+            datamosh: true,
+            strong: true,
+            ..Default::default()
+        },
+        Visuals {
+            digital: true,
+            ..Default::default()
+        },
+        Visuals {
+            rgb: true,
+            vhs: true,
+            datamosh: true,
+            digital: true,
+            strong: true,
+            whole: true,
+        },
+    ] {
+        app.settings.visuals = fx;
+        click(&ctx, &mut app, 730., 96.);
+        wait(&mut app);
+        assert_eq!(
+            app.clip.as_ref().unwrap().settings,
+            Some(app.settings),
+            "{}",
+            app.status
+        );
+        let (video, sound) = decode(&app);
+        assert!(sound == audio && video.len() == clean.len());
+        let delta = |n: usize| {
+            let size = 320 * 180 * 3;
+            let r = n * size..(n + 1) * size;
+            video[r.clone()]
+                .iter()
+                .zip(&clean[r])
+                .map(|(a, b)| a.abs_diff(*b) as u64)
+                .sum::<u64>() as f64
+                / size as f64
+        };
+        println!("visual {:?} MAE {:?}", fx, [14, 15, 20, 24, 25].map(delta));
+        assert!(delta(20) > 1.);
+        if !fx.whole {
+            assert!(delta(14) < delta(15) && delta(25) < delta(24));
+        } else {
+            assert!(delta(14) > 2. && delta(25) > 2.);
+        }
+    }
+    let project = tmp.path().join("visual.mhr");
+    app.save_project(&project, false).unwrap();
+    let mut restored = Studio::default();
+    restored.open(project);
+    wait(&mut restored);
+    assert_eq!(restored.settings, app.settings);
+    assert_eq!(playback_blocks(&restored), blocks);
+
+    assert_eq!(restored.clip.as_ref().unwrap().settings, Some(app.settings));
+    restored.export(tmp.path().join("saved.mp4"));
+    wait(&mut restored);
+    assert!(tmp.path().join("saved.mp4").exists());
+}
+
+#[test]
+#[ignore = "Requires FFmpeg and FFprobe"]
+fn datamosh_scene_cut() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("cut.mp4");
+    let job = Job::default();
+    job.run(glitchbox::media_tool("ffmpeg").unwrap().args([
+        "-v","error","-f","lavfi","-i",
+        "color=red:s=320x180:r=25:d=0.52[a];color=blue:s=320x180:r=25:d=1.48[b];[a][b]concat=n=2:v=1:a=0[bg];testsrc2=s=96x80:r=25:d=2[m];[bg][m]overlay=x='20+t*88':y=48",
+        "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=2","-c:v","libx264","-c:a","aac"
+    ]).arg(&input)).unwrap();
+    for strong in [false, true] {
+        let out = tmp.path().join(format!("cut-{strong}.mp4"));
+        let fx = glitchbox::Visuals {
+            datamosh: true,
+            whole: true,
+            strong,
+            ..Default::default()
+        };
+        glitchbox::manual::apply_visuals(&job, input.to_str().unwrap(), &out, &[], fx).unwrap();
+        let data = job
+            .run(
+                glitchbox::media_tool("ffmpeg")
+                    .unwrap()
+                    .args(["-v", "error", "-i"])
+                    .arg(out)
+                    .args([
+                        "-vf",
+                        "crop=32:32:0:0,scale=1:1",
+                        "-pix_fmt",
+                        "rgb24",
+                        "-f",
+                        "rawvideo",
+                        "-",
+                    ]),
+            )
+            .unwrap();
+        assert_eq!(data.len(), 50 * 3);
+        let rgb = |i: usize| &data[i * 3..i * 3 + 3];
+        println!(
+            "strong={strong}, before {:?}, cut {:?}, after {:?}",
+            rgb(12),
+            rgb(15),
+            rgb(49)
+        );
+        assert!(rgb(12)[0] > 160 && rgb(15)[0] > 160 && rgb(49)[2] > 160);
+    }
+}
+
+#[test]
+#[ignore = "Requires FFmpeg and FFprobe"]
+fn same_datamosh_for_style_and_filter() {
+    use glitchbox::{
+        Effect, FreezeStyle, Visuals,
+        manual::{Block, apply_visuals},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("input.mp4");
+    let job = Job::default();
+    job.run(
+        glitchbox::media_tool("ffmpeg")
+            .unwrap()
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x180:rate=25:duration=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=2",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&input),
+    )
+    .unwrap();
+    let render = |local, global, strong, whole| {
+        let block = |start, end, copies, audio, zoom| Block {
+            start,
+            end,
+            copies,
+            effect: Effect::Freeze,
+            freeze: FreezeStyle {
+                datamosh: local,
+                audio,
+                zoom,
+                ..Default::default()
+            },
+        };
+        let blocks = [
+            block(5, 9, 2, false, false),
+            block(15, 21, 3, true, false),
+            block(29, 34, 2, true, true),
+        ];
+        let fx = Visuals {
+            datamosh: global,
+            strong,
+            whole,
+            ..Default::default()
+        };
+        let out = tmp
+            .path()
+            .join(format!("{local}-{global}-{strong}-{whole}.mp4"));
+        apply_visuals(&job, input.to_str().unwrap(), &out, &blocks, fx).unwrap();
+        job.run(
+            glitchbox::media_tool("ffmpeg")
+                .unwrap()
+                .args(["-v", "error", "-i"])
+                .arg(out)
+                .args(["-map", "0:v", "-map", "0:a", "-f", "framehash", "-"]),
+        )
+        .unwrap()
+    };
+    let mut previous = None;
+    for strong in [false, true] {
+        let global = render(false, true, strong, false);
+        assert!(
+            render(true, false, strong, false) == global,
+            "Freeze отличается, strong={strong}"
+        );
+        assert!(
+            render(true, true, strong, false) == global,
+            "Двойная обработка, strong={strong}"
+        );
+        if let Some(normal) = previous {
+            assert!(global != normal, "Усиление не работает");
+        }
+        previous = Some(global);
+    }
+    assert!(render(false, true, true, true) == render(true, true, true, true));
 }

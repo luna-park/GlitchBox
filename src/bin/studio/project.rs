@@ -44,6 +44,8 @@ pub(super) struct Project {
     frames: usize,
     settings: Settings,
     cursor: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result_cursor: Option<f64>,
     blocks: Option<Vec<Block>>,
     selection: Option<Range<usize>>,
     region_settings: Settings,
@@ -68,9 +70,13 @@ pub(super) fn is_project(path: &Path) -> bool {
 impl Project {
     fn validate(&self) -> Result<()> {
         ensure!(
-            matches!(self.version, 1..=5),
+            matches!(self.version, 1..=8),
             "Неподдерживаемая версия проекта: {}",
             self.version
+        );
+        ensure!(
+            self.result_cursor.is_none_or(|t| t.is_finite() && t >= 0.),
+            "Некорректная позиция просмотра"
         );
         self.settings.validate()?;
         self.region_settings.validate()?;
@@ -158,51 +164,70 @@ impl Restore {
         })
     }
 
-    fn load(&self, job: &Job) -> Result<Clip> {
-        let clip = Clip::load_source(job, &self.project.source, Some(&self.project.sha256))?;
+    fn load(self, job: &Job) -> Result<Box<Opened>> {
+        let p = &self.project;
+        let mut source = Clip::load_source(job, &p.source, Some(&p.sha256))?;
         ensure!(
-            self.project.frames == clip.times.len() - 1
-                && self.project.cursor <= clip.duration + 0.001,
+            p.frames == source.times.len() - 1 && p.cursor <= source.duration + 0.001,
             "Временная шкала видео отличается от проекта"
         );
-        if let Some(blocks) = &self.project.blocks {
-            glitchbox::manual::validate(&clip.times, blocks)?;
-        }
-        Ok(clip)
+        source.pos = p.cursor.min(source.duration);
+        let (clip, alternate) = if let Some(blocks) = &p.blocks {
+            glitchbox::manual::validate(&source.times, blocks)?;
+            job.check()?;
+            let mut result = Clip::prepare(job, &p.source, Some(p.settings), Some(blocks.clone()))?;
+            result.pos = p
+                .result_cursor
+                .unwrap_or_else(|| result.output_position(source.pos))
+                .min(result.duration);
+            (result, Some(source))
+        } else {
+            (source, None)
+        };
+        Ok(Box::new(Opened {
+            restore: self,
+            clip,
+            alternate,
+        }))
     }
-    pub fn install(self, app: &mut Studio, mut clip: Clip) {
-        let p = self.project;
-        clip.pos = p.cursor.min(clip.duration);
+}
+
+pub(super) struct Opened {
+    restore: Restore,
+    clip: Clip,
+    alternate: Option<Clip>,
+}
+
+impl Opened {
+    pub fn install(self, app: &mut Studio) {
+        let Self {
+            restore,
+            clip,
+            alternate,
+        } = self;
+        let p = restore.project;
         app.source = Some(p.source);
         app.settings = p.settings;
-        app.alternate = None;
-        app.editor = p
-            .blocks
-            .map(|blocks| Editor::restore(blocks, p.region_settings, p.selection));
-        app.status = if app.editor.is_some() {
-            let pauses = self
-                .doc
-                .blocks
-                .iter()
-                .filter(|b| matches!(b.effect, glitchbox::Effect::Insert(_)))
-                .count();
+        app.editor = None;
+        app.saved_edit = p.blocks.map(|_| (p.region_settings, p.selection));
+        app.alternate = alternate;
+        app.status = if clip.settings.is_some() {
             format!(
-                "В проекте: на речи {} / в паузах {}. Для просмотра нажмите «Применить».",
-                self.doc.blocks.len() - pauses,
-                pauses
+                "Проект открыт. Эффектов: {}. Нажмите «Смотреть» для просмотра.",
+                clip.events.len()
             )
         } else {
             "Проект открыт.".into()
         };
         app.clip = Some(clip);
-        if app.recovery.adopt(&self.doc.path) {
+        if app.recovery.adopt(&restore.doc.path) {
             app.last_export = None;
             app.document = None;
             app.status = "Монтаж восстановлен. Сохраните его как новый проект.".into();
             return;
         }
-        app.last_export = app.recent.export_name(&self.doc.path);
-        app.document = Some(self.doc);
+        app.last_export = app.recent.export_name(&restore.doc.path);
+        app.document = Some(restore.doc);
         app.remember_project();
     }
 }
@@ -250,19 +275,36 @@ impl Studio {
             clip.settings
                 .map(|_| clip.events.iter().map(Block::from).collect())
         });
+        let (mut region_settings, selection) = self
+            .editor
+            .as_ref()
+            .map(|e| (e.selection.settings, e.selection.range.clone()))
+            .or_else(|| self.saved_edit.clone())
+            .unwrap_or((settings, None));
+        region_settings.visuals = settings.visuals;
         let p = Project {
-            version: 5,
+            version: if settings.random_freeze || region_settings.random_freeze {
+                8
+            } else if [settings, region_settings]
+                .iter()
+                .any(|s| s.freeze.datamosh || s.mix.freeze.datamosh)
+                || blocks.iter().flatten().any(|b| b.freeze.datamosh)
+            {
+                7
+            } else if settings.visuals.is_default() {
+                5
+            } else {
+                6
+            },
             source,
             sha256: src.sha256.clone(),
             frames: src.times.len() - 1,
             settings,
             cursor: clip.source_position().clamp(0., src.duration),
             blocks,
-            selection: self.editor.as_ref().and_then(|e| e.selection.range.clone()),
-            region_settings: self
-                .editor
-                .as_ref()
-                .map_or(settings, |e| e.selection.settings),
+            result_cursor: clip.settings.map(|_| clip.pos),
+            selection,
+            region_settings,
         };
         p.validate()?;
         Ok(p)
@@ -358,14 +400,11 @@ impl Studio {
         }
         let token = Arc::new(Job::default());
         let job = token.clone();
-        let restore = Arc::new(restore);
-        let loading = restore.clone();
-        self.status = "Проверка видео и открытие проекта...".into();
+        self.status = "Проверка исходника и подготовка просмотра...".into();
         self.work = Some(Work {
             new_video: false,
             token,
-            restore: Some(restore),
-            handle: thread::spawn(move || loading.load(&job).map(super::Done::loaded)),
+            handle: thread::spawn(move || restore.load(&job).map(super::Done::Project)),
         });
         Ok(())
     }
@@ -381,6 +420,7 @@ mod tests {
             frames: 50,
             settings: Settings::default(),
             cursor: 0.1,
+            result_cursor: None,
             blocks: Some(vec![Block {
                 freeze: Default::default(),
                 effect: Default::default(),
@@ -405,6 +445,7 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
         let data = Restore::read(&path).unwrap().project;
         for s in [data.settings, data.region_settings] {
+            assert!(!s.random_freeze);
             assert_eq!(s.mix.count(), 4);
             assert_eq!(s.mix.freeze.count(), 0);
             assert!(!s.uses_inserts());
@@ -414,7 +455,7 @@ mod tests {
     fn invalid_project_data() {
         let mut p = sample();
         p.validate().unwrap();
-        p.version = 6;
+        p.version = 9;
         assert!(p.validate().is_err());
         p = sample();
         p.blocks.as_mut().unwrap().push(Block {

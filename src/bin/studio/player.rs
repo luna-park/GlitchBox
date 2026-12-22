@@ -58,6 +58,22 @@ impl Clip {
         }
         Self::prepare(job, source, settings, None)
     }
+    pub fn output_position(&self, source: f64) -> f64 {
+        source
+            + self
+                .events
+                .iter()
+                .filter(|e| {
+                    let at = if matches!(e.effect, glitchbox::Effect::Insert(_)) {
+                        e.source_s[0]
+                    } else {
+                        e.source_s[1]
+                    };
+                    at <= source
+                })
+                .map(Event::added_seconds)
+                .sum::<f64>()
+    }
     pub fn source_position(&self) -> f64 {
         let mut pos = self.pos;
         let mut offset = 0.;
@@ -95,7 +111,13 @@ impl Clip {
         let (file, folder, events) = if let Some(blocks) = edits {
             let tmp = tempfile::tempdir()?;
             let file = tmp.path().join("manual.mp4");
-            let events = glitchbox::manual::apply(job, input, &file, &blocks)?;
+            let events = glitchbox::manual::apply_visuals(
+                job,
+                input,
+                &file,
+                &blocks,
+                settings.unwrap_or_default().visuals,
+            )?;
             (file, Some(tmp), events)
         } else if let Some(opts) = settings {
             let tmp = tempfile::tempdir()?;
@@ -250,6 +272,8 @@ impl Clip {
                 .context("Нет устройства вывода звука")?;
             let sink = Sink::connect_new(stream.mixer());
             sink.pause();
+            #[cfg(test)]
+            sink.set_volume(0.);
             sink.append(self.audio.clone());
             self.sink = Some((sink, stream));
             self.seek(self.pos)?;

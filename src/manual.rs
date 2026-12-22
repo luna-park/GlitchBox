@@ -76,6 +76,15 @@ pub fn validate(times: &[f64], blocks: &[Block]) -> Result<()> {
     assemble(times, blocks).map(|_| ())
 }
 pub fn apply(job: &Job, input: &str, path: &Path, blocks: &[Block]) -> Result<Vec<Event>> {
+    apply_visuals(job, input, path, blocks, Default::default())
+}
+pub fn apply_visuals(
+    job: &Job,
+    input: &str,
+    path: &Path,
+    blocks: &[Block],
+    visuals: crate::Visuals,
+) -> Result<Vec<Event>> {
     let (t, offset) = timeline(job, input)?;
     let events = assemble(&t, blocks)?;
     render(
@@ -85,6 +94,7 @@ pub fn apply(job: &Job, input: &str, path: &Path, blocks: &[Block]) -> Result<Ve
         &t,
         &audio(offset, *t.last().unwrap()),
         &events,
+        visuals,
     )?;
     Ok(events)
 }

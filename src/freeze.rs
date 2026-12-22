@@ -8,6 +8,8 @@ pub struct FreezeStyle {
     pub zoom: bool,
     pub glitch: bool,
     pub audio: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub datamosh: bool,
 }
 impl FreezeStyle {
     pub(crate) fn is_classic(&self) -> bool {
@@ -20,6 +22,7 @@ impl FreezeStyle {
             zoom: true,
             glitch: true,
             audio: true,
+            datamosh: true,
         }
     }
     pub fn signal() -> Self {
@@ -30,17 +33,20 @@ impl FreezeStyle {
             ..Default::default()
         }
     }
-    pub fn count(self) -> usize {
+    fn visuals(self) -> [bool; 5] {
         [
             self.jitter,
             self.ping_pong,
             self.zoom,
             self.glitch,
-            self.audio,
+            self.datamosh,
         ]
-        .into_iter()
-        .filter(|v| *v)
-        .count()
+    }
+    pub fn count(self) -> usize {
+        self.visual_count() + usize::from(self.audio)
+    }
+    pub(crate) fn visual_count(self) -> usize {
+        self.visuals().into_iter().filter(|v| *v).count()
     }
 
     // End the source on C, then run B A B C. Loop is a motion effect only.
@@ -140,4 +146,118 @@ fn grain_stays_within_the_block() {
     assert_eq!(n, 1536);
     assert!(i >= 3000 && i + n <= 4700);
     assert_eq!(grain(&pcm, 5200, 5400), (5200, 200));
+}
+
+// Keep style choices independent of the RNG used to locate speech and pauses.
+pub(crate) struct StylePicker {
+    seed: u64,
+    uses: [usize; 5],
+    last: [bool; 5],
+}
+
+impl StylePicker {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            seed: seed ^ 0x9e3779b97f4a7c15,
+            uses: [0; 5],
+            last: [false; 5],
+        }
+    }
+
+    pub fn pick(&mut self, mut allowed: FreezeStyle, frames: usize) -> FreezeStyle {
+        use crate::plan::random;
+        allowed.ping_pong &= frames >= 3;
+        // Audio is an explicit choice, independent of the visual style draw.
+        let flags = allowed.visuals();
+        if allowed.visual_count() <= 1 {
+            self.last = flags;
+            return allowed;
+        }
+        let mut size = 1 + (random(&mut self.seed) % 2) as usize;
+        if size == 2 && flags == self.last && allowed.visual_count() == 2 {
+            size = 1;
+        }
+        let previous = self.last;
+        let mut chosen = [false; 5];
+        for slot in 0..size {
+            let index = (0..flags.len())
+                .filter(|&i| flags[i] && !chosen[i])
+                .filter(|&i| {
+                    let mut candidate = chosen;
+                    candidate[i] = true;
+                    slot + 1 < size || candidate != previous
+                })
+                .min_by_key(|&i| (self.uses[i], random(&mut self.seed)))
+                .expect("one or two available styles");
+            chosen[index] = true;
+            self.uses[index] += 1;
+        }
+        self.last = chosen;
+        let [jitter, ping_pong, zoom, glitch, datamosh] = chosen;
+        FreezeStyle {
+            jitter,
+            ping_pong,
+            zoom,
+            glitch,
+            audio: allowed.audio,
+            datamosh,
+        }
+    }
+}
+
+#[test]
+fn random_subsets_respect_every_allowed_mask() {
+    for mask in 0u8..64 {
+        let allowed = FreezeStyle {
+            jitter: mask & 1 != 0,
+            ping_pong: mask & 2 != 0,
+            zoom: mask & 4 != 0,
+            glitch: mask & 8 != 0,
+            audio: mask & 16 != 0,
+            datamosh: mask & 32 != 0,
+        };
+        let mut picker = StylePicker::new(47);
+        let mut seen = [false; 5];
+        let mut previous = None;
+        for i in 0..64 {
+            let frames = if i % 3 == 0 { 2 } else { 6 };
+            let style = picker.pick(allowed, frames);
+            let mut possible = allowed;
+            possible.ping_pong &= frames >= 3;
+            assert_eq!(style.audio, allowed.audio);
+            if possible.visual_count() <= 1 {
+                assert_eq!(style, possible);
+            } else {
+                assert!((1..=2).contains(&style.visual_count()));
+                assert_ne!(previous, Some(style));
+            }
+            previous = Some(style);
+            for (index, on) in style.visuals().into_iter().enumerate() {
+                assert!(!on || possible.visuals()[index]);
+                seen[index] |= on;
+            }
+        }
+        assert_eq!(seen, allowed.visuals());
+    }
+}
+
+#[test]
+fn random_freeze_preserves_audio_without_changing_visuals() {
+    let mut voiced = StylePicker::new(42);
+    let mut silent = StylePicker::new(42);
+    for frames in [6, 4, 2, 1, 6, 9, 10, 6] {
+        let on = voiced.pick(FreezeStyle::all(), frames);
+        let off = silent.pick(
+            FreezeStyle {
+                audio: false,
+                ..FreezeStyle::all()
+            },
+            frames,
+        );
+        assert!(
+            on.audio && !off.audio,
+            "Unexpected audio flags: {on:?} / {off:?}"
+        );
+        assert_eq!(FreezeStyle { audio: false, ..on }, off);
+    }
 }
