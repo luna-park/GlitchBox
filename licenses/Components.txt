@@ -2,7 +2,7 @@ GlitchBox for Windows x64 - third-party components
 
 Cartoon Lip Sync, luna-park discoteque, revision 66ae85e (CartoonLipSync.txt)
 https://github.com/luna-park/Cartoon-Lip-Sync/tree/66ae85e
-The MIT notice covers the adapted material. GlitchBox has no separate public license yet.
+The MIT notice covers the adapted material.
 
 LipSync 2D offline FP32 ONNX, Lumonopolis. Unmodified. Apache-2.0.txt
 https://huggingface.co/Lumonopolis/lipsync-2d/tree/ab2160dd6fbb0886c6adee1d1fae6ef0d524ca8f

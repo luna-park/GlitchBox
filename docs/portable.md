@@ -4,17 +4,17 @@
 
 Один ZIP содержит редактор и CLI. Для приведённой конфигурации ориентир - 194 МиБ в ZIP и 487 МиБ после распаковки. Размер зависит от сборки FFmpeg. Пользователю нужна Windows x64 с поддержкой DirectX и рабочим драйвером OpenGL. Для звука требуется устройство воспроизведения.
 
-## Проверка релиза 1.0.0
+## Проверка релиза 1.0.1
 
-Скачайте `GlitchBox-1.0.0-win64.zip` и `GlitchBox-1.0.0-win64.zip.sha256` со [страницы релиза](https://github.com/luna-park/GlitchBox/releases/tag/v1.0.0). Откройте PowerShell в папке загрузки.
+Скачайте `GlitchBox-1.0.1-win64.zip` и `GlitchBox-1.0.1-win64.zip.sha256` со [страницы релиза](https://github.com/luna-park/GlitchBox/releases/tag/v1.0.1). Откройте PowerShell в папке загрузки.
 
 ```powershell
-$zip = "GlitchBox-1.0.0-win64.zip"
+$zip = "GlitchBox-1.0.1-win64.zip"
 $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -split "\s+")[0]
 if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw "SHA-256 не совпадает" }
 ```
 
-Если проверка прошла, распакуйте всю папку GlitchBox. В `manifest.json` проверьте `version` = `1.0.0`, `kind` = `release`, `git.dirty` = `false`. Поле `git.commit` должно совпадать с коммитом тега `v1.0.0`. Контрольная сумма ниже относится к предыдущему выпуску.
+Если проверка прошла, распакуйте всю папку GlitchBox. В `manifest.json` проверьте `version` = `1.0.1`, `kind` = `release`, `git.dirty` = `false`. Поле `git.commit` должно совпадать с коммитом тега `v1.0.1`. Контрольная сумма в следующем разделе относится к версии 0.8.0.
 
 ## Проверка релиза 0.8.0
 

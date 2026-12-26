@@ -76,6 +76,6 @@
 | 010 | `0dc43e7` | [same_datamosh_for_style_and_filter](../src/bin/studio/tests.rs) сравнивает хеши декодированных кадров видео и звука с Audio, Zoom и обычной остановкой, обе силы и одновременное включение |
 | 011 | `0dc43e7` | [random_freeze_preserves_audio_without_changing_visuals и проверка 64 масок](../src/freeze.rs), [генерация Freeze и Mix](../src/plan.rs) |
 | 012 | `37ef117` | [seed_text_entry](../src/bin/studio/tests.rs) проверяет вставку и Enter, [границы и кубик](../src/bin/studio/seed.rs) |
-| 013 | локально на базе `d09713a` | [progress_hides_presets](../src/bin/studio/tests.rs) проверяет скрытие и возврат кнопки. Снимки загрузки до и после в локальном ТЗ `tasks/progress-ui/progress-ui.md` |
-| 014 | локально на базе `d09713a` | [Отрисовка studio](../src/bin/studio/main.rs), пересоздание выделения в окне 930x630. В локальном ТЗ `tasks/progress-ui/progress-ui.md` см. кадры range-done и range4-done |
+| 013 | `2860e71` | [progress_hides_presets](../src/bin/studio/tests.rs) проверяет скрытие и возврат кнопки. Снимки загрузки до и после в локальном ТЗ `tasks/progress-ui/progress-ui.md` |
+| 014 | `2860e71` | [Отрисовка studio](../src/bin/studio/main.rs), пересоздание выделения в окне 930x630. В локальном ТЗ `tasks/progress-ui/progress-ui.md` см. кадры range-done и range4-done |
 | 015 | `f2e27cb` | [reuse_automatic_render](../src/bin/studio/tests.rs) проверяет смену Seed, повтор без новой работы и возврат к исходнику. Контрольные хеши и замеры в локальном ТЗ `tasks/effect-audit/effect-audit.md` |
