@@ -493,17 +493,18 @@ impl Studio {
             self.start(true)
         }
     }
+    fn active_job(&self) -> Option<&Job> {
+        self.work
+            .as_ref()
+            .map(|w| w.token.as_ref())
+            .or_else(|| self.editor.as_ref()?.selection.active_job())
+    }
     fn preview(&mut self, ui: &mut Ui, w: f32, h: f32) -> Result<()> {
         let rendered =
             self.editor.is_none() && self.clip.as_ref().is_some_and(|c| c.settings.is_some());
         let view = rect(20., 118., w, h - 314. - if rendered { 38. } else { 0. });
         ui.painter().rect_filled(view, 10, C::BLACK);
-        let active = self
-            .work
-            .as_ref()
-            .map(|w| w.token.as_ref())
-            .or_else(|| self.editor.as_ref()?.selection.active_job());
-        if let Some(job) = active {
+        if let Some(job) = self.active_job() {
             progress::show(ui, view, job);
             return Ok(());
         }
@@ -686,19 +687,20 @@ impl Studio {
             ui.disable();
         }
         self.project_bar(ui, w);
-        if button(
-            ui,
-            rect(264., 82., 126., 30.),
-            "Пресеты",
-            false,
-            idle && self.pending.is_none(),
-        ) {
-            self.open_presets();
-        }
         if self.pending.is_some() {
             ui.disable();
         }
-        if self.work.is_none() && !self.editor.as_ref().is_some_and(|e| e.selection.busy()) {
+        let processing = self.active_job().is_some();
+        if !processing {
+            if button(
+                ui,
+                rect(264., 82., 126., 30.),
+                "Пресеты",
+                false,
+                idle && self.pending.is_none(),
+            ) {
+                self.open_presets();
+            }
             effects::visuals(ui, &mut self.settings.visuals);
             let v = self.settings.visuals;
             if v.count() > 0 {
@@ -803,11 +805,17 @@ impl Studio {
         } else {
             self.controls(ui, w - 301., h);
         }
+        // Panel actions can start or finish a job after the toolbar was drawn.
+        if processing != self.active_job().is_some() {
+            ui.ctx().request_discard("progress visibility changed");
+        }
         if let Err(e) = self.preview(ui, w - 358., h) {
             self.status = format!("{e:#}")
         }
         self.autosave(ui.ctx());
-        let status = if idle && !self.settings.can_generate() {
+        let status = if self.editor.as_ref().is_some_and(|e| e.selection.busy()) {
+            ""
+        } else if idle && !self.settings.can_generate() {
             "Выберите хотя бы один эффект в меню «Состав»."
         } else if stale && idle {
             if ready.is_some_and(|old| {

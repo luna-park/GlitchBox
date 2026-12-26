@@ -545,8 +545,32 @@ fn project_roundtrip() {
     );
 }
 
+#[test]
+fn progress_hides_presets() {
+    let ctx = egui::Context::default();
+    let mut app = Studio::default();
+    let dir = tempfile::tempdir().unwrap();
+    app.recent.file = Some(dir.path().join("recent.json"));
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    app.work = Some(Work {
+        new_video: true,
+        token: Arc::new(Job::default()),
+        handle: thread::spawn(move || {
+            let _ = wait.recv();
+            anyhow::bail!("cancelled")
+        }),
+    });
+    let labels = drawn_labels(&ctx, &mut app);
+    assert!(labels.iter().any(|(s, _)| s == "Отменить"));
+    assert!(!labels.iter().any(|(s, _)| s == "Пресеты"));
+    drop(release);
+    assert!(app.work.take().unwrap().handle.join().unwrap().is_err());
+    press_label(&ctx, &mut app, "Пресеты");
+    assert!(app.presets.is_some());
+}
+
 // Obtain button positions from the actual egui popup, not a second menu model.
-fn find_label(ctx: &egui::Context, app: &mut Studio, needle: &str) -> egui::Pos2 {
+fn drawn_labels(ctx: &egui::Context, app: &mut Studio) -> Vec<(String, egui::Pos2)> {
     let mut labels = Vec::new();
     for _ in 0..6 {
         let mut out = ctx.run_ui(
@@ -564,6 +588,11 @@ fn find_label(ctx: &egui::Context, app: &mut Studio, needle: &str) -> egui::Pos2
             }
         }
     }
+    labels
+}
+
+fn find_label(ctx: &egui::Context, app: &mut Studio, needle: &str) -> egui::Pos2 {
+    let labels = drawn_labels(ctx, app);
     labels
         .iter()
         .rev()
