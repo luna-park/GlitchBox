@@ -1,0 +1,29 @@
+name: Keep two stable releases
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: stable-release-retention
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    if: github.repository == 'luna-park/GlitchBox' && !github.event.release.prerelease && !github.event.release.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          persist-credentials: false
+      - run: python3 -B scripts/test_release_retention.py
+      - name: Verify the new package and prune older stable releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: python3 -B scripts/release_retention.py --apply "$RELEASE_ID"
