@@ -27,3 +27,6 @@ rodio = { version = "0.21.1", default-features = false, features = ["playback"] 
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_SystemInformation"] }

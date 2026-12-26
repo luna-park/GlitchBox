@@ -153,6 +153,51 @@ fn export_markers() {
 }
 
 #[test]
+#[ignore = "Requires FFmpeg and FFprobe"]
+fn remote_insert_markers() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = fixture(dir.path());
+    let source = decoded(&input);
+    let insert = |start, donor| Block {
+        start,
+        end: start + 3,
+        copies: 1,
+        effect: Effect::Insert(glitchbox::insert::Insert {
+            donor,
+            fits: true,
+            sound: true,
+            ..Default::default()
+        }),
+        freeze: Default::default(),
+    };
+    // First and last source frames, repeated and overlapping donors.
+    let blocks = [insert(1, 47), insert(6, 46), insert(12, 47), insert(42, 0)];
+    let dest = dir.path().join("insert.mp4");
+    glitchbox::manual::apply(&Job::default(), input.to_str().unwrap(), &dest, &blocks).unwrap();
+    let rendered = decoded(&dest);
+    assert_eq!(rendered.0.len(), 400);
+    for i in 0..50 {
+        let expected = blocks
+            .iter()
+            .find(|b| (b.start..b.end).contains(&i))
+            .map_or(i, |b| {
+                let Effect::Insert(ins) = b.effect else {
+                    unreachable!()
+                };
+                ins.donor + i - b.start
+            });
+        let part = (
+            rendered.0[i * 8..(i + 1) * 8].to_vec(),
+            rendered.1[i * 1920..(i + 1) * 1920].to_vec(),
+        );
+        assert!(
+            matches_region(&source, &part, expected..expected + 1),
+            "frame {i} expected {expected}"
+        );
+    }
+}
+
+#[test]
 #[ignore = "Requires release CLI, FFmpeg and models"]
 fn legacy_algorithm_ids() {
     let dir = tempfile::tempdir().unwrap();

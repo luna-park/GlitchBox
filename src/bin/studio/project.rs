@@ -164,7 +164,7 @@ impl Restore {
         })
     }
 
-    fn load(self, job: &Job) -> Result<Box<Opened>> {
+    fn load(self, job: &Job, cache_dir: Option<&Path>) -> Result<Box<Opened>> {
         let p = &self.project;
         let mut source = Clip::load_source(job, &p.source, Some(&p.sha256))?;
         ensure!(
@@ -175,7 +175,10 @@ impl Restore {
         let (clip, alternate) = if let Some(blocks) = &p.blocks {
             // Planning validates block boundaries against the loaded timeline.
             let plan = source.source.plan(job, p.settings, Some(blocks))?;
-            let mut result = Clip::prepare(job, plan)?;
+            let cache = cache_dir.and_then(|dir| {
+                super::cache::Cache::new(dir, &source.sha256, blocks, p.settings.visuals).ok()
+            });
+            let mut result = Clip::prepare_cached(job, plan, cache.as_ref())?;
             result.pos = p
                 .result_cursor
                 .unwrap_or_else(|| result.output_position(source.pos))
@@ -400,11 +403,24 @@ impl Studio {
         }
         let token = Arc::new(Job::default());
         let job = token.clone();
+        let cache_dir = if std::env::var_os("GLITCHBOX_NO_CACHE").is_some() {
+            None
+        } else {
+            self.recent
+                .file
+                .as_ref()
+                .and_then(|f| f.parent())
+                .map(|p| p.join("cache"))
+        };
         self.status = "Проверка исходника и подготовка просмотра...".into();
         self.work = Some(Work {
             new_video: false,
             token,
-            handle: thread::spawn(move || restore.load(&job).map(super::Done::Project)),
+            handle: thread::spawn(move || {
+                restore
+                    .load(&job, cache_dir.as_deref())
+                    .map(super::Done::Project)
+            }),
         });
         Ok(())
     }
@@ -484,7 +500,7 @@ mod tests {
         assert!(!r.project.source.is_file());
         fs::write(&r.project.source, b"another video").unwrap();
         assert!(
-            r.load(&Job::default())
+            r.load(&Job::default(), None)
                 .err()
                 .unwrap()
                 .to_string()

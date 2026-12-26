@@ -1482,10 +1482,24 @@ fn saved_render_equivalence() {
     app.save_project(&project, false).unwrap();
     drop(app);
     let mut opened = Studio::default();
+    let history = dir.path().join("recent.json");
+    opened.recent = recent::Recent::read(history.clone());
     opened.open(project.clone());
     wait(&mut opened);
     assert_eq!(playback_blocks(&opened), blocks);
     assert_eq!(opened.settings, settings);
+    let cache = dir.path().join("cache/last-render.bin");
+    assert_eq!(
+        cache.is_file(),
+        std::env::var_os("GLITCHBOX_NO_CACHE").is_none()
+    );
+    let mut second = Studio::default();
+    second.recent = recent::Recent::read(history);
+    second.open(project.clone());
+    wait(&mut second);
+    assert_eq!(playback_blocks(&second), blocks);
+    assert_eq!(framehash(&second.clip.as_ref().unwrap().file), expected);
+    drop(second);
     let clip = opened.clip.as_ref().unwrap();
     assert!(!clip.automatic);
     assert_eq!(clip.times, times);

@@ -9,6 +9,7 @@ import tempfile
 # Each Rust test has one input requirement and one or more focused groups.
 TESTS = {
     "tests::regressions::legacy_algorithm_ids": ("SYNTHETIC", "project"),
+    "tests::regressions::remote_insert_markers": ("SYNTHETIC", "insert"),
     "tests::regressions::export_markers": ("SYNTHETIC", "export"),
     "tests::visual_render_roundtrip": ("SYNTHETIC", "visuals project export"),
     "tests::datamosh_scene_cut": ("SYNTHETIC", "visuals"),

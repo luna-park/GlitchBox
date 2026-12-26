@@ -1,6 +1,8 @@
+mod donors;
 mod effect;
 mod freeze;
 pub use freeze::FreezeStyle;
+mod memory;
 mod mosh;
 mod visuals;
 pub use visuals::Visuals;
@@ -42,12 +44,23 @@ pub fn media_tool(name: &str) -> Result<Command> {
 }
 
 pub fn timeline(job: &Job, input: &str) -> Result<(Vec<f64>, f64)> {
+    let (ticks, info) = inspect(job, input)?;
+    Ok((ticks, info.delta))
+}
+
+struct StreamInfo {
+    delta: f64,
+    sound: String,
+    donor_color: String,
+}
+
+fn inspect(job: &Job, input: &str) -> Result<(Vec<f64>, StreamInfo)> {
     job.step("Чтение параметров видео");
     let data = job.run(media_tool("ffprobe")?.args([
         "-v",
         "error",
         "-show_entries",
-        "stream=codec_type,start_time,duration,nb_frames",
+        "stream=codec_type,start_time,duration,nb_frames,color_range,color_space,color_transfer,color_primaries",
         "-of",
         "json",
         input,
@@ -118,7 +131,14 @@ pub fn timeline(job: &Job, input: &str) -> Result<(Vec<f64>, f64)> {
         t.windows(2).all(|p| p[1] > p[0]),
         "Некорректные метки времени"
     );
-    Ok((t, delta))
+    Ok((
+        t,
+        StreamInfo {
+            delta,
+            sound: audio(delta, end),
+            donor_color: donors::color_filter(v),
+        },
+    ))
 }
 
 pub fn audio(delta: f64, duration: f64) -> String {
@@ -146,14 +166,26 @@ enum Playback {
     HoldWithSound,
     Animated(FreezeStyle, usize),
 }
-fn spans(events: &[Event], frames: usize) -> Vec<(usize, usize, Playback)> {
+struct Span {
+    start: usize,
+    end: usize,
+    playback: Playback,
+    insert: bool,
+}
+fn spans(events: &[Event], frames: usize) -> Vec<Span> {
+    let local = |start, end, playback| Span {
+        start,
+        end,
+        playback,
+        insert: false,
+    };
     let mut parts = vec![];
     let mut prev = 0;
     for e in events {
         if let Effect::Insert(ins) = e.effect {
             use insert::Kind;
             if prev < e.start {
-                parts.push((prev, e.start, Playback::Forward))
+                parts.push(local(prev, e.start, Playback::Forward))
             }
             let playback = match (ins.kind, ins.sound) {
                 (Kind::Freeze | Kind::MicroFreeze, true) => Playback::HoldWithSound,
@@ -171,12 +203,17 @@ fn spans(events: &[Event], frames: usize) -> Vec<(usize, usize, Playback)> {
             };
             for i in (0..n).step_by(unit) {
                 let d = ins.donor + if ins.kind == Kind::MicroFreeze { i } else { 0 };
-                parts.push((d, d + unit.min(n - i), playback));
+                parts.push(Span {
+                    start: d,
+                    end: d + unit.min(n - i),
+                    playback,
+                    insert: true,
+                });
             }
             prev = if ins.extend { e.start } else { e.end };
             continue;
         }
-        parts.push((prev, e.end, Playback::Forward));
+        parts.push(local(prev, e.end, Playback::Forward));
         // Datamosh is applied after assembly, so its switch must not change
         // the underlying freeze frames or the audio fades between copies.
         let style = FreezeStyle {
@@ -184,27 +221,111 @@ fn spans(events: &[Event], frames: usize) -> Vec<(usize, usize, Playback)> {
             ..e.freeze
         };
         if e.effect == Effect::Freeze && !style.is_classic() {
-            parts.push((e.start, e.end, Playback::Animated(style, e.copies)));
+            parts.push(local(e.start, e.end, Playback::Animated(style, e.copies)));
             prev = e.end;
             continue;
         }
         for _ in 0..e.copies {
             if e.effect == Effect::Reverse {
-                parts.push((e.start, e.end, Playback::Backward))
+                parts.push(local(e.start, e.end, Playback::Backward))
             }
             let playback = if e.effect == Effect::Freeze {
                 Playback::Hold
             } else {
                 Playback::Forward
             };
-            parts.push((e.start, e.end, playback));
+            parts.push(local(e.start, e.end, playback));
         }
         prev = e.end;
     }
     if prev < frames {
-        parts.push((prev, frames, Playback::Forward))
+        parts.push(local(prev, frames, Playback::Forward))
     }
     parts
+}
+
+// A direct split sends every decoded frame to every trim. Window the fan-out
+// for larger timelines, retaining exact sample and frame indices inside each group.
+fn split_tracks(
+    graph: &mut String,
+    parts: &[Span],
+    t: &[f64],
+    info: &StreamInfo,
+    offsets: &[Option<usize>],
+) -> Vec<(usize, u64)> {
+    use std::fmt::Write;
+    const GROUP: usize = 32;
+    let sound = &info.sound;
+    let mut starts = vec![(0, 0); parts.len()];
+    for (insert, v, a) in [(false, 0, 0), (true, 1, 2)] {
+        let tracks: Vec<_> = parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.insert == insert)
+            .map(|(i, _)| i)
+            .collect();
+        if tracks.is_empty() {
+            continue;
+        }
+        let labels = |prefix: &str, indices: &[usize]| {
+            indices
+                .iter()
+                .map(|i| format!("[{prefix}{i}]"))
+                .collect::<String>()
+        };
+        let n = tracks.len();
+        if insert || n <= GROUP {
+            let color = if insert {
+                info.donor_color.as_str()
+            } else {
+                ""
+            };
+            write!(
+                graph,
+                "[{v}:v:0]{color}split={n}{};[{a}:a:0]{sound},asplit={n}{};",
+                labels("v", &tracks),
+                labels("a", &tracks)
+            )
+            .unwrap();
+            for i in tracks {
+                starts[i].0 = offsets[i].unwrap_or(parts[i].start);
+            }
+            continue;
+        }
+        let groups: Vec<_> = tracks.chunks(GROUP).map(|chunk| chunk[0]).collect();
+        let count = groups.len();
+        write!(
+            graph,
+            "[0:v:0]split={count}{};[0:a:0]{sound},asplit={count}{};",
+            labels("vg", &groups),
+            labels("ag", &groups)
+        )
+        .unwrap();
+        for group in tracks.chunks(GROUP) {
+            let id = group[0];
+            let size = group.len();
+            let l = group.iter().map(|&i| parts[i].start).min().unwrap();
+            let r = group.iter().map(|&i| parts[i].end).max().unwrap();
+            let lo = (t[l] * 48000.).round() as u64;
+            let hi = (t[r] * 48000.).round() as u64;
+            write!(
+                graph,
+                "[vg{id}]trim=start_frame={l}:end_frame={r},split={size}{};",
+                labels("v", group)
+            )
+            .unwrap();
+            write!(
+                graph,
+                "[ag{id}]atrim=start_sample={lo}:end_sample={hi},asplit={size}{};",
+                labels("a", group)
+            )
+            .unwrap();
+            for &i in group {
+                starts[i] = (parts[i].start - l, lo);
+            }
+        }
+    }
+    starts
 }
 
 fn render(
@@ -212,17 +333,19 @@ fn render(
     input: &str,
     path: &Path,
     t: &[f64],
-    sound: &str,
+    info: &StreamInfo,
     events: &[Event],
     visuals: Visuals,
 ) -> Result<()> {
+    let sound = info.sound.as_str();
     job.step("Подготовка монтажа");
     let parts = spans(events, t.len() - 1);
-    let pcm = if events
+    let mut pcm = tempfile::spooled_tempfile(8 * 1024 * 1024);
+    if events
         .iter()
         .any(|e| e.effect == Effect::Freeze && e.freeze.audio)
     {
-        let bytes = job.ffmpeg(
+        job.ffmpeg_output(
             media_tool("ffmpeg")?.args([
                 "-v", "error", "-i", input, "-map", "0:a:0", "-af", sound, "-ac", "1", "-ar",
                 "48000", "-f", "f32le", "-",
@@ -230,25 +353,41 @@ fn render(
             "Подготовка звука Freeze",
             Unit::Micros,
             (t[t.len() - 1] * 1e6) as u64,
+            Some(&mut pcm),
         )?;
-        bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|&x| f32::from_le_bytes(x))
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
+    }
+    let mut pcm = std::io::BufReader::new(pcm);
     let n = parts.len();
-    let labels = |k: &str| (0..n).map(|i| format!("[{k}{i}]")).collect::<String>();
-    let mut graph = format!(
-        "[0:v:0]split={n}{};[0:a:0]{sound},asplit={n}{};",
-        labels("v"),
-        labels("a")
-    );
+    let mut command = media_tool("ffmpeg")?;
+    command.args(["-v", "error", "-n", "-i", input]);
+    let inserts = parts.iter().filter(|p| p.insert).count();
+    let donor_dir = (inserts > 0).then(tempfile::tempdir).transpose()?;
+    let offsets = if let Some(dir) = &donor_dir {
+        let offsets = donors::prepare(job, input, &parts, dir.path())?;
+        // Reading donor audio through the main demuxer would pull video forward too.
+        command
+            .arg("-i")
+            .arg(dir.path().join("frames.nut"))
+            .args(["-i", input]);
+        offsets
+    } else {
+        vec![None; n]
+    };
+    let mut graph = String::new();
+    let starts = split_tracks(&mut graph, &parts, t, info, &offsets);
     let mut pairs = String::new();
-    for (i, &(l, r, playback)) in parts.iter().enumerate() {
+    for (
+        i,
+        &Span {
+            start: l,
+            end: r,
+            playback,
+            ..
+        },
+    ) in parts.iter().enumerate()
+    {
+        let (first, audio_origin) = starts[i];
+        let last = first + (r - l);
         let start = (t[l] * 48000.).round();
         let end = (t[r] * 48000.).round();
         let copies = if let Playback::Animated(_, copies) = playback {
@@ -261,7 +400,7 @@ fn render(
         let (video, audio) = match playback {
             Playback::Animated(style, _) => {
                 custom = if style.audio {
-                    freeze::audio(&pcm, start as usize, end as usize, samples)
+                    freeze::audio(&mut pcm, start as usize, end as usize, samples)?
                 } else {
                     format!(",volume=0,apad,atrim=end_sample={samples}")
                 };
@@ -284,8 +423,10 @@ fn render(
                 },
             ),
         };
+        let start = start as u64 - audio_origin;
+        let end = end as u64 - audio_origin;
         graph += &format!(
-            "[v{i}]trim=start_frame={l}:end_frame={r}{video},setpts=PTS-STARTPTS[V{i}];[a{i}]atrim=start_sample={start}:end_sample={end}{audio},asetpts=PTS-STARTPTS"
+            "[v{i}]trim=start_frame={first}:end_frame={last}{video},setpts=PTS-STARTPTS[V{i}];[a{i}]atrim=start_sample={start}:end_sample={end}{audio},asetpts=PTS-STARTPTS"
         );
         if i > 0 {
             graph += ",afade=t=in:d=0.002";
@@ -312,13 +453,8 @@ fn render(
     fs::write(&script, graph)?;
     let output_duration = t[t.len() - 1] + events.iter().map(Event::added_seconds).sum::<f64>();
     let result = job.ffmpeg(
-        media_tool("ffmpeg")?
+        command
             .args([
-                "-v",
-                "error",
-                "-n",
-                "-i",
-                input,
                 "-/filter_complex",
                 script.to_str().context("Путь к фильтрам")?,
                 "-map",
@@ -345,6 +481,7 @@ fn render(
     );
     fs::remove_file(script)?;
     result?;
+    drop(donor_dir);
     if let Some(base) = intermediate {
         mosh::render(job, &base, path, visuals, events)?;
     }
@@ -413,10 +550,17 @@ pub fn generate(
     ensure!(settings.can_generate(), "Выберите хотя бы один эффект Mix");
     let seed = settings.seed;
     ensure!(!dir.exists(), "Выберите новый каталог для результатов");
-    let (t, delta) = timeline(job, input)?;
+    let (t, info) = inspect(job, input)?;
     let duration = *t.last().unwrap();
-    let sound = audio(delta, duration);
-    let signals = analyze(job, input, &sound, duration, settings.only_inserts(), None)?;
+    let delta = info.delta;
+    let signals = analyze(
+        job,
+        input,
+        &info.sound,
+        duration,
+        settings.only_inserts(),
+        None,
+    )?;
     if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -455,7 +599,7 @@ pub fn generate(
             input,
             &dir.join(format!("{mode}.mp4")),
             &t,
-            &sound,
+            &info,
             events,
             settings.visuals,
         )?;
@@ -482,10 +626,10 @@ mod tests {
         };
         let p = spans(&[e], 250);
         assert_eq!(
-            p.iter().map(|&(a, b, _)| (a, b)).collect::<Vec<_>>(),
+            p.iter().map(|p| (p.start, p.end)).collect::<Vec<_>>(),
             [(0, 54), (50, 54), (50, 54), (54, 250)]
         );
-        assert_eq!(p.iter().map(|(a, b, _)| b - a).sum::<usize>(), 258);
+        assert_eq!(p.iter().map(|p| p.end - p.start).sum::<usize>(), 258);
     }
     #[test]
     fn seeded_control_on_irregular_pts() {

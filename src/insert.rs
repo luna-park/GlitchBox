@@ -491,7 +491,7 @@ mod tests {
                     }
                     let frames: usize = crate::spans(&events, 300)
                         .iter()
-                        .map(|(l, r, _)| r - l)
+                        .map(|s| s.end - s.start)
                         .sum();
                     assert_eq!(frames, 300 + (shift * 30.).round() as usize);
                 }

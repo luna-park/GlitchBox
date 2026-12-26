@@ -38,7 +38,7 @@ pub struct Source {
     input: String,
     original: (u64, SystemTime),
     times: Arc<[f64]>,
-    delta: f64,
+    info: crate::StreamInfo,
     signals: OnceLock<(Arc<Signals>, ModelFiles)>,
     inserts_only: OnceLock<(Arc<Signals>, ModelFiles)>,
     pixels: OnceLock<Arc<Vec<u8>>>,
@@ -48,12 +48,12 @@ impl Source {
     pub fn open(job: &Job, path: &Path) -> Result<Self> {
         let input = path.to_str().context("Путь к файлу")?;
         let original = stamp(path)?;
-        let (times, delta) = crate::timeline(job, input)?;
+        let (times, info) = crate::inspect(job, input)?;
         Ok(Self {
             input: input.into(),
             original,
             times: times.into(),
-            delta,
+            info,
             signals: OnceLock::new(),
             inserts_only: OnceLock::new(),
             pixels: OnceLock::new(),
@@ -67,12 +67,8 @@ impl Source {
         Ok(())
     }
     pub fn timeline(&self) -> (Arc<[f64]>, f64) {
-        (self.times.clone(), self.delta)
+        (self.times.clone(), self.info.delta)
     }
-    fn sound(&self) -> String {
-        crate::audio(self.delta, *self.times.last().unwrap())
-    }
-
     pub fn check_analysis(&self) -> Result<()> {
         self.check()?;
         if let Some((_, files)) = self.signals.get().or_else(|| self.inserts_only.get()) {
@@ -100,7 +96,7 @@ impl Source {
             let signals = crate::analyze(
                 job,
                 &self.input,
-                &self.sound(),
+                &self.info.sound,
                 *self.times.last().unwrap(),
                 only_inserts,
                 basic,
@@ -190,6 +186,9 @@ impl RenderPlan {
     pub fn events(&self) -> &[Event] {
         &self.events
     }
+    pub fn into_events(self) -> Vec<Event> {
+        self.events
+    }
     pub fn render(self, job: &Job, path: &Path) -> Result<Vec<Event>> {
         let src = &self.source;
         src.check()?;
@@ -198,7 +197,7 @@ impl RenderPlan {
             &src.input,
             path,
             &src.times,
-            &src.sound(),
+            &src.info,
             &self.events,
             self.settings.visuals,
         )?;

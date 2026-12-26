@@ -91,11 +91,29 @@ pub fn show(ui: &Ui, view: Rect, job: &Job) {
     if fraction.is_some() {
         details.push(format!("Прошло {}", time(elapsed)));
     }
-    if since >= 10 {
-        details.push(format!("Нет новых данных {} с", since));
+    if let Some(message) = inactivity(since, p.advanced.elapsed().as_secs(), fraction.is_some()) {
+        details.push(message);
     }
     if !details.is_empty() {
         line(130., 14., MUTED, &details.join("   /   "));
     }
     ui.ctx().request_repaint_after(Duration::from_millis(32));
+}
+
+fn inactivity(since_report: u64, since_change: u64, measured: bool) -> Option<String> {
+    if since_report >= 10 {
+        Some(format!("Нет отчёта о прогрессе {since_report} с"))
+    } else if since_change >= 10 && measured {
+        Some("FFmpeg отвечает, счётчик пока не изменился".into())
+    } else {
+        None
+    }
+}
+
+#[test]
+fn report_and_progress_are_distinct() {
+    assert_eq!(inactivity(0, 9, true), None);
+    assert!(inactivity(0, 10, true).unwrap().contains("FFmpeg отвечает"));
+    assert!(inactivity(10, 20, true).unwrap().contains("Нет отчёта"));
+    assert_eq!(inactivity(0, 15, false), None);
 }

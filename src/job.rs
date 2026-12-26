@@ -26,6 +26,7 @@ pub struct Progress {
     pub unit: Unit,
     pub started: Instant,
     pub updated: Instant,
+    pub advanced: Instant,
 }
 impl Progress {
     pub fn fraction(&self) -> Option<f32> {
@@ -49,6 +50,7 @@ impl Default for Job {
                 unit: Unit::Steps,
                 started: now,
                 updated: now,
+                advanced: now,
             }),
         }
     }
@@ -77,6 +79,7 @@ impl Job {
             done: 0,
             started: p.started,
             updated: Instant::now(),
+            advanced: Instant::now(),
         };
     }
     pub fn step(&self, label: &'static str) {
@@ -84,9 +87,10 @@ impl Job {
     }
     pub fn update(&self, n: u64) {
         let mut p = self.progress.lock().unwrap();
+        p.updated = Instant::now();
         if n > p.done {
             p.done = n;
-            p.updated = Instant::now()
+            p.advanced = p.updated;
         }
     }
     pub fn ffmpeg(
@@ -127,6 +131,7 @@ impl Job {
         output: Option<&mut (dyn std::io::Write + Send)>,
     ) -> Result<Vec<u8>> {
         self.check()?;
+        crate::memory::check()?;
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -172,7 +177,9 @@ impl Job {
                 let mut line = Vec::new();
                 while reader.read_until(b'\n', &mut line)? > 0 {
                     let msg = String::from_utf8_lossy(&line);
-                    if let Some(unit) = measure
+                    if measure.is_some() && msg.starts_with("progress=") {
+                        self.progress.lock().unwrap().updated = Instant::now();
+                    } else if let Some(unit) = measure
                         && let Some(n) = progress_value(&msg, unit)
                     {
                         self.update(n)
@@ -187,7 +194,16 @@ impl Job {
                 }
                 Ok(errors)
             });
+            let mut last_check = Instant::now();
             let status = loop {
+                if last_check.elapsed() >= Duration::from_millis(250) {
+                    if let Err(e) = crate::memory::check() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(e);
+                    }
+                    last_check = Instant::now();
+                }
                 if self.cancelled() {
                     let _ = child.kill();
                     break child.wait()?;
@@ -234,4 +250,18 @@ fn measurements_are_stage_local() {
     assert_eq!(progress_value("out_time_us=1234", Unit::Micros), Some(1234));
     assert_eq!(progress_value("out_time_us=N/A", Unit::Micros), None);
     assert_eq!(progress_value("fps=30", Unit::Frames), None);
+}
+
+#[test]
+fn repeated_ffmpeg_status_is_not_a_stall() {
+    let job = Job::default();
+    job.stage("test", Unit::Frames, 100);
+    job.update(3);
+    let first = job.snapshot();
+    std::thread::sleep(Duration::from_millis(2));
+    job.update(3);
+    let repeated = job.snapshot();
+    assert_eq!(first.done, repeated.done);
+    assert!(repeated.updated > first.updated);
+    assert_eq!(repeated.advanced, first.advanced);
 }

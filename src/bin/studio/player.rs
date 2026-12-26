@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, ColorImage, TextureHandle};
 use glitchbox::{Event, Job, Settings, Source, Unit};
-use rodio::{OutputStream, OutputStreamBuilder, Sink, buffer::SamplesBuffer};
+use rodio::{OutputStream, OutputStreamBuilder, Sink};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::sync::Arc;
@@ -50,7 +50,7 @@ pub struct Clip {
     pub duration: f64,
     pub pos: f64,
     _folder: Option<TempDir>,
-    audio: SamplesBuffer,
+    audio: super::audio::Audio,
     frames: std::fs::File,
     pub(super) marks: super::export_range::Marks,
     ends: Vec<usize>,
@@ -106,18 +106,37 @@ impl Clip {
         Ok(clip)
     }
     pub fn prepare(job: &Job, plan: glitchbox::RenderPlan) -> Result<Self> {
+        Self::prepare_cached(job, plan, None)
+    }
+    pub fn prepare_cached(
+        job: &Job,
+        plan: glitchbox::RenderPlan,
+        cache: Option<&super::cache::Cache>,
+    ) -> Result<Self> {
         let source = plan.source().clone();
         let settings = plan.settings();
         let automatic = plan.automatic();
         let tmp = tempfile::tempdir()?;
         let file = tmp.path().join("render.mp4");
-        let events = plan.render(job, &file)?;
+        let hit = cache.is_some_and(|c| c.restore(job, &file).unwrap_or(false));
+        job.check()?;
+        let events = if hit {
+            plan.into_events()
+        } else {
+            plan.render(job, &file)?
+        };
+        source.check()?;
         let (times, delta) = glitchbox::timeline(job, file.to_str().context("Путь к файлу")?)?;
         let mut clip = Self::preview(job, source, file, times.into(), delta)?;
         clip.settings = Some(settings);
         clip.automatic = automatic;
         clip.events = events.into();
         clip._folder = Some(tmp);
+        if !hit && let Some(cache) = cache {
+            // A read-only profile or a full cache drive must not block opening.
+            let _ = cache.store(job, &clip.file);
+            job.check()?;
+        }
         Ok(clip)
     }
     fn preview(
@@ -128,32 +147,8 @@ impl Clip {
         delta: f64,
     ) -> Result<Self> {
         let sound = glitchbox::audio(delta, *times.last().unwrap());
-        let raw = job
-            .ffmpeg(
-                glitchbox::media_tool("ffmpeg")?
-                    .args(["-v", "error", "-i"])
-                    .arg(&file)
-                    .args([
-                        "-map", "0:a:0", "-af", &sound, "-ac", "2", "-ar", "48000", "-f", "f32le",
-                        "-",
-                    ]),
-                "Подготовка звука",
-                Unit::Micros,
-                (*times.last().unwrap() * 1e6) as u64,
-            )
-            .context("Не удалось прочитать звук. Проверьте наличие аудиодорожки")?;
-        let audio: Vec<_> = raw
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|&x| f32::from_le_bytes(x))
-            .collect();
-        drop(raw);
-        ensure!(!audio.is_empty(), "Нет звука");
-        let levels = audio
-            .chunks(1920)
-            .map(|p| (p.iter().map(|x| x * x).sum::<f32>() / p.len() as f32).sqrt())
-            .collect();
+        let (audio, levels) =
+            super::audio::Audio::load(job, &file, &sound, *times.last().unwrap())?;
         let filter = "scale=768:432:force_original_aspect_ratio=decrease:force_divisible_by=2";
         let mut writer = PreviewWriter {
             out: tempfile::tempfile()?,
@@ -208,7 +203,7 @@ impl Clip {
             duration,
             pos: 0.,
             _folder: None,
-            audio: SamplesBuffer::new(2, 48000, audio),
+            audio,
             marks: Default::default(),
             frames,
             ends,
@@ -280,7 +275,7 @@ impl Clip {
             sink.pause();
             #[cfg(test)]
             sink.set_volume(0.);
-            sink.append(self.audio.clone());
+            self.audio.append(&sink)?;
             self.sink = Some((sink, stream));
             self.seek(self.pos)?;
         }
@@ -378,7 +373,7 @@ fn muted_playback_clock() {
     let sink = Sink::connect_new(stream.mixer());
     sink.pause();
     sink.set_volume(0.);
-    sink.append(c.audio.clone());
+    c.audio.append(&sink).unwrap();
     c.sink = Some((sink, stream));
     c.toggle().unwrap();
     std::thread::sleep(Duration::from_millis(400));

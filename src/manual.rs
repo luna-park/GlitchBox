@@ -1,4 +1,4 @@
-use super::{Event, Job, audio, render, timeline};
+use super::{Event, Job, inspect, render};
 use anyhow::{Result, ensure};
 use std::{path::Path, sync::Arc};
 
@@ -85,17 +85,9 @@ pub fn apply_visuals(
     blocks: &[Block],
     visuals: crate::Visuals,
 ) -> Result<Vec<Event>> {
-    let (t, offset) = timeline(job, input)?;
+    let (t, info) = inspect(job, input)?;
     let events = assemble(&t, blocks)?;
-    render(
-        job,
-        input,
-        path,
-        &t,
-        &audio(offset, *t.last().unwrap()),
-        &events,
-        visuals,
-    )?;
+    render(job, input, path, &t, &info, &events, visuals)?;
     Ok(events)
 }
 

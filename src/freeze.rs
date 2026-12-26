@@ -103,49 +103,80 @@ impl FreezeStyle {
 }
 
 // Select a voiced 32 ms grain. Each join is tapered over 1 ms.
-pub(crate) fn grain(pcm: &[f32], start: usize, end: usize) -> (usize, usize) {
+fn grain(
+    pcm: &mut (impl std::io::Read + std::io::Seek),
+    start: usize,
+    end: usize,
+) -> std::io::Result<(usize, usize)> {
     let size = (end - start).min(1536);
+    if size == 0 {
+        return Ok((start, 0));
+    }
+    pcm.seek(std::io::SeekFrom::Start(start as u64 * 4))?;
+    let mut window = [0u8; 1536 * 4];
     let mut best = start;
     let mut energy = 0.;
-    if size == 0 || end > pcm.len() {
-        return (best, size);
-    }
-    for i in (start..=end - size)
-        .step_by(48)
-        .chain(std::iter::once(end - size))
-    {
-        let level: f32 = pcm[i..i + size].iter().map(|x| x * x).sum();
+    let mut next = start;
+    let mut missing = size;
+    loop {
+        let data = &mut window[..size * 4];
+        data.copy_within(missing * 4.., 0);
+        pcm.read_exact(&mut data[(size - missing) * 4..])?;
+        let level: f32 = data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| {
+                let v = f32::from_le_bytes(b);
+                v * v
+            })
+            .sum();
         if level > energy {
-            best = i;
+            best = next;
             energy = level
         }
+        missing = (end - size - next).min(48);
+        if missing == 0 {
+            break;
+        }
+        next += missing;
     }
-    (best, size)
+    Ok((best, size))
 }
 
-pub(crate) fn audio(pcm: &[f32], start: usize, end: usize, total: usize) -> String {
-    let (at, size) = grain(pcm, start, end);
+pub(crate) fn audio(
+    pcm: &mut (impl std::io::Read + std::io::Seek),
+    start: usize,
+    end: usize,
+    total: usize,
+) -> std::io::Result<String> {
+    let (at, size) = grain(pcm, start, end)?;
     if size < 2 {
-        return format!(",volume=0,apad,atrim=end_sample={total}");
+        return Ok(format!(",volume=0,apad,atrim=end_sample={total}"));
     }
     let fade = 48.min(size / 2);
-    format!(
+    Ok(format!(
         ",atrim=start_sample={}:end_sample={},asetpts=PTS-STARTPTS,afade=t=in:ss=0:ns={fade},afade=t=out:ss={}:ns={fade},aloop=loop={}:size={size},atrim=end_sample={total},asetpts=N/SR/TB,volume=0.8",
         at - start,
         at - start + size,
         size - fade,
         (total - 1) / size
-    )
+    ))
 }
 #[test]
 fn grain_stays_within_the_block() {
     let mut pcm = vec![0.; 7000];
     pcm[0..1000].fill(1.);
     pcm[3000..4700].fill(0.25);
-    let (i, n) = grain(&pcm, 1500, 6500);
+    let mut pcm = std::io::Cursor::new(
+        pcm.into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    let (i, n) = grain(&mut pcm, 1500, 6500).unwrap();
     assert_eq!(n, 1536);
     assert!(i >= 3000 && i + n <= 4700);
-    assert_eq!(grain(&pcm, 5200, 5400), (5200, 200));
+    assert_eq!(grain(&mut pcm, 5200, 5400).unwrap(), (5200, 200));
 }
 
 // Keep style choices independent of the RNG used to locate speech and pauses.

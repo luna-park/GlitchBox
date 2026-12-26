@@ -1,4 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod audio;
+mod cache;
 mod edit;
 mod effects;
 mod export_range;
