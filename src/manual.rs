@@ -1,6 +1,6 @@
 use super::{Event, Job, audio, render, timeline};
 use anyhow::{Result, ensure};
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Block {
@@ -133,24 +133,13 @@ fn variable_pts_and_invalid_edits() {
 
 // The analysis spans the recording so VAD context is independent of the selection.
 pub struct Analysis {
-    times: Vec<f64>,
-    signals: super::model::Signals,
-    pixels: Vec<u8>,
+    pub(crate) times: Arc<[f64]>,
+    pub(crate) signals: Arc<super::model::Signals>,
+    pub(crate) pixels: Arc<Vec<u8>>,
 }
 impl Analysis {
     pub fn load(job: &Job, source: &Path) -> Result<Self> {
-        let input = source
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("Путь к файлу"))?;
-        let (times, delta) = timeline(job, input)?;
-        let sound = audio(delta, *times.last().unwrap());
-        let signals = super::analyze(job, input, &sound, *times.last().unwrap())?;
-        let pixels = crate::insert::thumbnails(job, input, times.len() - 1)?;
-        Ok(Self {
-            times,
-            signals,
-            pixels,
-        })
+        crate::Source::open(job, source)?.analysis(job)
     }
 
     fn search(&self) -> crate::insert::Search<'_> {
@@ -227,8 +216,8 @@ mod tests {
         };
         Analysis {
             times,
-            signals,
-            pixels: vec![],
+            signals: Arc::new(signals),
+            pixels: Arc::new(vec![]),
         }
     }
     #[test]
@@ -320,8 +309,8 @@ mod mix_tests {
         }
         Analysis {
             times,
-            signals,
-            pixels: vec![0; 500 * 32 * 18],
+            signals: Arc::new(signals),
+            pixels: vec![0; 500 * 32 * 18].into(),
         }
     }
     #[test]
@@ -401,12 +390,12 @@ mod mix_tests {
                 .iter()
                 .any(|b| !matches!(b.effect, Effect::Insert(_)))
         );
-        a.signals.vad.fill(0.9);
-        a.signals.rms.fill(0.1);
+        Arc::get_mut(&mut a.signals).unwrap().vad.fill(0.9);
+        Arc::get_mut(&mut a.signals).unwrap().rms.fill(0.1);
         let p = a.replace(&[], 0..500, s).unwrap().unwrap();
         assert!(p.iter().all(|b| !matches!(b.effect, Effect::Insert(_))));
-        a.signals.vad.fill(0.);
-        a.signals.rms.fill(0.);
+        Arc::get_mut(&mut a.signals).unwrap().vad.fill(0.);
+        Arc::get_mut(&mut a.signals).unwrap().rms.fill(0.);
         assert!(a.replace(&[], 0..500, s).unwrap().is_none());
     }
 }

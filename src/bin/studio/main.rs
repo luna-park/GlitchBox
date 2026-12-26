@@ -77,6 +77,7 @@ enum Done {
     Loaded(Box<Clip>),
     Project(Box<project::Opened>),
     Exported(PathBuf),
+    Unchanged(Settings),
 }
 impl Done {
     fn loaded(c: Clip) -> Self {
@@ -179,7 +180,7 @@ impl Studio {
         self.work = Some(Work {
             new_video: true,
             token,
-            handle: thread::spawn(move || Clip::load(&job, &file, None).map(Done::loaded)),
+            handle: thread::spawn(move || Clip::load_source(&job, &file, None).map(Done::loaded)),
         });
     }
     fn begin_edit(&mut self) {
@@ -214,37 +215,60 @@ impl Studio {
         self.status = "Правки отменены".into();
     }
     fn start(&mut self, render: bool) {
-        let Some(src) = self.source.clone() else {
-            return;
-        };
+        let Some(c) = &self.clip else { return };
         if self.work.is_some() {
             return;
         }
-        if let Some(c) = &self.clip {
-            c.pause()
+        let src = c.source.clone();
+        if !render {
+            if let Some(mut original) = self.alternate.take() {
+                c.pause();
+                if let Err(e) = original.seek(0.) {
+                    self.status = format!("{e:#}");
+                    self.alternate = Some(original);
+                    return;
+                }
+                self.clip = Some(original);
+                self.saved_edit = None;
+                self.status = "Исходник готов. Настройте эффект и нажмите «Создать эффект».".into();
+            }
+            return;
         }
+        let reusable = self.editor.is_none()
+            && c.automatic
+            && c.settings
+                .is_some_and(|old| old.visuals == self.settings.visuals)
+            && c.file.is_file();
+        if reusable && c.settings == Some(self.settings) {
+            self.status = match src.check_analysis() {
+                Ok(()) => {
+                    "Этот вариант уже готов. Измените Seed или настройки для нового монтажа.".into()
+                }
+                Err(e) => format!("{e:#}"),
+            };
+            return;
+        }
+        c.pause();
         let token = Arc::new(Job::default());
         let job = token.clone();
-        let opts = render.then_some(self.settings);
+        let previous = reusable.then(|| c.events.clone());
+        let opts = self.settings;
         let edits = self.editor.as_ref().map(edit::Editor::blocks);
         self.status = if edits.is_some() {
             "Применение правок..."
-        } else if render {
-            "Анализ речи и монтаж..."
         } else {
-            "Подготовка видео..."
+            "Анализ речи и монтаж..."
         }
         .into();
         self.work = Some(Work {
             new_video: false,
             token,
             handle: thread::spawn(move || {
-                if edits.is_some() {
-                    Clip::prepare(&job, &src, opts, edits)
-                } else {
-                    Clip::load(&job, &src, opts)
+                let plan = src.plan(&job, opts, edits.as_deref())?;
+                if previous.as_deref() == Some(plan.events()) {
+                    return Ok(Done::Unchanged(opts));
                 }
-                .map(Done::loaded)
+                Clip::prepare(&job, plan).map(Done::loaded)
             }),
         });
     }
@@ -285,6 +309,12 @@ impl Studio {
             return;
         }
         match result {
+            Ok(Done::Unchanged(settings)) => {
+                if let Some(c) = &mut self.clip {
+                    c.settings = Some(settings);
+                    self.status = "Настройки обновлены. Монтаж остался прежним.".into();
+                }
+            }
             Ok(Done::Exported(path)) => {
                 self.status = format!("Сохранено: {}", path.display());
                 self.remember_export(&path);
@@ -561,7 +591,7 @@ impl Studio {
                 c.range_controls(ui, track);
             }
             let sx = |t: f64| track.left() + w * (t / c.duration) as f32;
-            for e in &c.events {
+            for e in c.events.iter() {
                 let length = e.display_seconds();
                 ui.painter().rect_filled(
                     rect(

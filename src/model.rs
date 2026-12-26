@@ -155,14 +155,39 @@ fn context_and_partial_tail() {
 }
 
 use std::path::Path;
+pub(crate) const VAD_MODEL: &str = "silero-vad-6.3-sequence.onnx";
+pub(crate) const LIP_MODEL: &str = "offline.onnx";
 pub struct Signals {
     pub vad: Vec<f32>,
     pub poses: Vec<usize>,
     pub curves: Vec<[f32; 3]>,
     pub rms: Vec<f32>,
 }
-pub fn analyze(job: &crate::Job, samples: &[f32], dir: &Path) -> Result<Signals> {
-    let vad = predict(job, &dir.join("silero-vad-6.3-sequence.onnx"), samples)?;
+pub fn analyze(
+    job: &crate::Job,
+    samples: &[f32],
+    dir: &Path,
+    only_inserts: bool,
+    basic: Option<&Signals>,
+) -> Result<Signals> {
+    let (vad, rms) = if let Some(b) = basic {
+        (b.vad.clone(), b.rms.clone())
+    } else {
+        let vad = predict(job, &dir.join(VAD_MODEL), samples)?;
+        let rms = samples
+            .chunks(320)
+            .map(|s| (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt())
+            .collect();
+        (vad, rms)
+    };
+    if only_inserts {
+        return Ok(Signals {
+            vad,
+            rms,
+            poses: Vec::new(),
+            curves: Vec::new(),
+        });
+    }
     job.step("Анализ артикуляции");
     job.check()?;
     let mel = features(samples);
@@ -171,7 +196,7 @@ pub fn analyze(job: &crate::Job, samples: &[f32], dir: &Path) -> Result<Signals>
     let mut session = Session::builder()?
         .with_intra_threads(2)
         .map_err(|e| anyhow::anyhow!("{e}"))?
-        .commit_from_file(dir.join("offline.onnx"))?;
+        .commit_from_file(dir.join(LIP_MODEL))?;
     let outputs = session.run(ort::inputs![input])?;
     let (_, data) = outputs
         .get("rhubarb9_logits")
@@ -193,10 +218,6 @@ pub fn analyze(job: &crate::Job, samples: &[f32], dir: &Path) -> Result<Signals>
         .0
         .iter()
         .map(|row| (0..9).max_by(|&a, &b| row[a].total_cmp(&row[b])).unwrap())
-        .collect();
-    let rms = samples
-        .chunks(320)
-        .map(|s| (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt())
         .collect();
     Ok(Signals {
         vad,

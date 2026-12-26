@@ -1,44 +1,51 @@
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, ColorImage, TextureHandle};
-use glitchbox::{Event, Job, Settings, Unit, generate};
+use glitchbox::{Event, Job, Settings, Source, Unit};
 use rodio::{OutputStream, OutputStreamBuilder, Sink, buffer::SamplesBuffer};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Range;
+use std::sync::Arc;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
 use tempfile::TempDir;
 
-fn index_frames(job: &Job, file: &mut std::fs::File) -> Result<Vec<usize>> {
-    let mut ends = vec![0];
-    let mut offset = 0;
-    let mut prev = 0;
-    let mut buf = vec![0; 128 * 1024];
-    loop {
-        job.check()?;
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
+// The encoder writes concatenated JPEGs without embedded thumbnails.
+// Track actual writes so short writes and markers split across chunks are safe.
+struct PreviewWriter<W> {
+    out: W,
+    ends: Vec<usize>,
+    offset: usize,
+    prev: u8,
+}
+
+impl<W: Write> Write for PreviewWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.out.write(buf)?;
         for (i, &byte) in buf[..n].iter().enumerate() {
-            if prev == 255 && byte == 217 {
-                ends.push(offset + i + 1);
+            if self.prev == 255 && byte == 217 {
+                self.ends.push(self.offset + i + 1);
             }
-            prev = byte;
+            self.prev = byte;
         }
-        offset += n;
-        job.update((ends.len() - 1) as u64);
+        self.offset += n;
+        Ok(n)
     }
-    Ok(ends)
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
 }
 
 pub struct Clip {
     pub file: PathBuf,
     pub sha256: String,
-    pub times: Vec<f64>,
+    pub times: Arc<[f64]>,
+    pub source: Arc<Source>,
+    // A project or a manual render may have identical settings but different blocks.
+    pub automatic: bool,
     pub settings: Option<Settings>,
-    pub events: Vec<Event>,
+    pub events: Arc<[Event]>,
     pub levels: Vec<f32>,
     pub duration: f64,
     pub pos: f64,
@@ -52,12 +59,6 @@ pub struct Clip {
 }
 
 impl Clip {
-    pub fn load(job: &Job, source: &Path, settings: Option<Settings>) -> Result<Self> {
-        if settings.is_none() {
-            return Self::load_source(job, source, None);
-        }
-        Self::prepare(job, source, settings, None)
-    }
     pub fn output_position(&self, source: f64) -> f64 {
         source
             + self
@@ -77,7 +78,7 @@ impl Clip {
     pub fn source_position(&self) -> f64 {
         let mut pos = self.pos;
         let mut offset = 0.;
-        for e in &self.events {
+        for e in self.events.iter() {
             if self.pos < e.first_insert_s {
                 break;
             }
@@ -97,37 +98,35 @@ impl Clip {
             expected.is_none_or(|v| v == hash),
             "Содержимое видео отличается от исходника проекта"
         );
-        let mut clip = Self::prepare(job, source, None, None)?;
+        let data = Arc::new(Source::open(job, source)?);
+        let (times, delta) = data.timeline();
+        let mut clip = Self::preview(job, data, source.to_owned(), times, delta)?;
+        clip.source.check()?;
         clip.sha256 = hash;
         Ok(clip)
     }
-    pub fn prepare(
-        job: &Job,
-        source: &Path,
-        settings: Option<Settings>,
-        edits: Option<Vec<glitchbox::manual::Block>>,
-    ) -> Result<Self> {
-        let input = source.to_str().context("Путь к файлу")?;
-        let (file, folder, events) = if let Some(blocks) = edits {
-            let tmp = tempfile::tempdir()?;
-            let file = tmp.path().join("manual.mp4");
-            let events = glitchbox::manual::apply_visuals(
-                job,
-                input,
-                &file,
-                &blocks,
-                settings.unwrap_or_default().visuals,
-            )?;
-            (file, Some(tmp), events)
-        } else if let Some(opts) = settings {
-            let tmp = tempfile::tempdir()?;
-            let output = tmp.path().join("render");
-            let events = generate(job, input, &output, opts, false)?;
-            (output.join(format!("{}.mp4", opts.mode)), Some(tmp), events)
-        } else {
-            (source.to_owned(), None, vec![])
-        };
+    pub fn prepare(job: &Job, plan: glitchbox::RenderPlan) -> Result<Self> {
+        let source = plan.source().clone();
+        let settings = plan.settings();
+        let automatic = plan.automatic();
+        let tmp = tempfile::tempdir()?;
+        let file = tmp.path().join("render.mp4");
+        let events = plan.render(job, &file)?;
         let (times, delta) = glitchbox::timeline(job, file.to_str().context("Путь к файлу")?)?;
+        let mut clip = Self::preview(job, source, file, times.into(), delta)?;
+        clip.settings = Some(settings);
+        clip.automatic = automatic;
+        clip.events = events.into();
+        clip._folder = Some(tmp);
+        Ok(clip)
+    }
+    fn preview(
+        job: &Job,
+        source: Arc<Source>,
+        file: PathBuf,
+        times: Arc<[f64]>,
+        delta: f64,
+    ) -> Result<Self> {
         let sound = glitchbox::audio(delta, *times.last().unwrap());
         let raw = job
             .ffmpeg(
@@ -156,7 +155,12 @@ impl Clip {
             .map(|p| (p.iter().map(|x| x * x).sum::<f32>() / p.len() as f32).sqrt())
             .collect();
         let filter = "scale=768:432:force_original_aspect_ratio=decrease:force_divisible_by=2";
-        let mut frames = tempfile::tempfile()?;
+        let mut writer = PreviewWriter {
+            out: tempfile::tempfile()?,
+            ends: vec![0],
+            offset: 0,
+            prev: 0,
+        };
         job.ffmpeg_output(
             glitchbox::media_tool("ffmpeg")?
                 .args(["-v", "error", "-i"])
@@ -180,12 +184,12 @@ impl Clip {
             "Подготовка кадров",
             Unit::Frames,
             (times.len() - 1) as u64,
-            Some(&mut frames),
+            Some(&mut writer),
         )?;
-        job.stage("Индексация кадров", Unit::Frames, (times.len() - 1) as u64);
-        // The encoder writes a stream of JPEGs without embedded thumbnails.
-        frames.rewind()?;
-        let ends = index_frames(job, &mut frames)?;
+        job.check()?;
+        let PreviewWriter {
+            out: frames, ends, ..
+        } = writer;
         ensure!(ends.len() > 1, "Нет кадров предпросмотра");
         ensure!(
             ends.len() == times.len(),
@@ -196,12 +200,14 @@ impl Clip {
             sha256: String::new(),
             times,
             file,
-            settings,
-            events,
+            source,
+            automatic: false,
+            settings: None,
+            events: Arc::from([]),
             levels,
             duration,
             pos: 0.,
-            _folder: folder,
+            _folder: None,
             audio: SamplesBuffer::new(2, 48000, audio),
             marks: Default::default(),
             frames,
@@ -367,7 +373,7 @@ pub(super) fn export(job: &Job, from: &Path, to: &Path) -> Result<()> {
 #[ignore = "Requires STUDIO_INPUT, FFmpeg and an audio output"]
 fn muted_playback_clock() {
     let path = std::env::var_os("STUDIO_INPUT").unwrap();
-    let mut c = Clip::load(&Job::default(), Path::new(&path), None).unwrap();
+    let mut c = Clip::load_source(&Job::default(), Path::new(&path), None).unwrap();
     let stream = OutputStreamBuilder::open_default_stream().unwrap();
     let sink = Sink::connect_new(stream.mixer());
     sink.pause();
@@ -391,14 +397,14 @@ fn muted_playback_clock() {
 
 #[test]
 fn jpeg_boundary_crosses_read_buffer() {
-    use std::io::Write;
-    let mut file = tempfile::tempfile().unwrap();
-    let n = 128 * 1024;
-    file.write_all(&vec![0; n - 1]).unwrap();
-    file.write_all(&[255, 217, 0, 255, 217]).unwrap();
-    file.rewind().unwrap();
-    assert_eq!(
-        index_frames(&Job::default(), &mut file).unwrap(),
-        vec![0, n + 1, n + 4]
-    );
+    let mut writer = PreviewWriter {
+        out: Vec::new(),
+        ends: vec![0],
+        offset: 0,
+        prev: 0,
+    };
+    writer.write_all(&[0, 255]).unwrap();
+    writer.write_all(&[217, 0, 255, 217]).unwrap();
+    assert_eq!(writer.ends, vec![0, 3, 6]);
+    assert_eq!(writer.out, [0, 255, 217, 0, 255, 217]);
 }

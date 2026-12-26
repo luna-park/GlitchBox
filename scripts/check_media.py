@@ -16,6 +16,7 @@ TESTS = {
     "tests::saved_render_equivalence": ("SYNTHETIC", "project export"),
     "recovery::tests::recover_edits": ("STUDIO_INPUT", "project"),
     "player::muted_playback_clock": ("STUDIO_INPUT", "player"),
+    "tests::reuse_automatic_render": ("STUDIO_INPUT", "player"),
     "tests::render_and_save": ("STUDIO_INPUT", "project export"),
     "tests::manual_edit_export": ("STUDIO_INPUT", "edit export"),
     "tests::regenerate_region": ("STUDIO_INPUT", "edit"),

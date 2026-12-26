@@ -9,6 +9,8 @@ pub use effect::Effect;
 mod job;
 pub mod manual;
 mod model;
+mod source;
+pub use source::{RenderPlan, Source};
 mod plan;
 pub mod preset;
 pub mod review;
@@ -70,6 +72,8 @@ pub fn timeline(job: &Job, input: &str) -> Result<(Vec<f64>, f64)> {
         media_tool("ffprobe")?.args([
             "-v",
             "error",
+            "-threads",
+            "0",
             "-select_streams",
             "v:0",
             "-show_entries",
@@ -347,23 +351,7 @@ fn render(
     Ok(())
 }
 
-fn analyze(job: &Job, input: &str, sound: &str, duration: f64) -> Result<model::Signals> {
-    let raw = job.ffmpeg(
-        media_tool("ffmpeg")?.args([
-            "-v", "error", "-i", input, "-map", "0:a:0", "-af", sound, "-ac", "1", "-ar", "16000",
-            "-f", "f32le", "-",
-        ]),
-        "Извлечение звука",
-        Unit::Micros,
-        (duration * 1e6) as u64,
-    )?;
-    let mut samples: Vec<_> = raw
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&x| f32::from_le_bytes(x))
-        .collect();
-    samples.resize(samples.len().max(8000), 0.);
+fn model_dir() -> Result<std::path::PathBuf> {
     let models = if cfg!(feature = "portable") {
         beside_exe("models")?
     } else {
@@ -379,7 +367,36 @@ fn analyze(job: &Job, input: &str, sound: &str, duration: f64) -> Result<model::
                     .unwrap_or_else(|| "../CartoonLipSync/models".into())
             })
     };
-    let signals = model::analyze(job, &samples, &models)
+    Ok(models)
+}
+
+fn analyze(
+    job: &Job,
+    input: &str,
+    sound: &str,
+    duration: f64,
+    only_inserts: bool,
+    basic: Option<&model::Signals>,
+) -> Result<model::Signals> {
+    let raw = job.ffmpeg(
+        media_tool("ffmpeg")?.args([
+            "-v", "error", "-i", input, "-map", "0:a:0", "-af", sound, "-ac", "1", "-ar", "16000",
+            "-f", "f32le", "-",
+        ]),
+        "Извлечение звука",
+        Unit::Micros,
+        (duration * 1e6) as u64,
+    )?;
+    let mut samples: Vec<_> = raw
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&x| f32::from_le_bytes(x))
+        .collect();
+    drop(raw);
+    samples.resize(samples.len().max(8000), 0.);
+    let models = model_dir()?;
+    let signals = model::analyze(job, &samples, &models, only_inserts, basic)
         .with_context(|| format!("Модели {}", models.display()))?;
 
     Ok(signals)
@@ -399,7 +416,7 @@ pub fn generate(
     let (t, delta) = timeline(job, input)?;
     let duration = *t.last().unwrap();
     let sound = audio(delta, duration);
-    let signals = analyze(job, input, &sound, duration)?;
+    let signals = analyze(job, input, &sound, duration, settings.only_inserts(), None)?;
     if let Some(parent) = dir.parent() {
         fs::create_dir_all(parent)?;
     }

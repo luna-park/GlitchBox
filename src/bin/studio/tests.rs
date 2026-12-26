@@ -1190,7 +1190,7 @@ fn apply_saved_mix() {
     );
     std::fs::create_dir(&dir).unwrap();
     c.save(&dir.join("saved.mp4")).unwrap();
-    let report = serde_json::json!({"variants":{"D":c.events}});
+    let report = serde_json::json!({"variants":{"D":*c.events}});
     std::fs::write(
         dir.join("plan.json"),
         serde_json::to_vec_pretty(&report).unwrap(),
@@ -1450,6 +1450,7 @@ fn saved_render_equivalence() {
     app.start(true);
     wait(&mut app);
     assert_eq!(playback_blocks(&app), blocks);
+    assert!(!app.clip.as_ref().unwrap().automatic);
     let original = app.clip.as_mut().unwrap();
     let position = original.events[0].first_insert_s + 0.12;
     original.seek(position).unwrap();
@@ -1486,6 +1487,7 @@ fn saved_render_equivalence() {
     assert_eq!(playback_blocks(&opened), blocks);
     assert_eq!(opened.settings, settings);
     let clip = opened.clip.as_ref().unwrap();
+    assert!(!clip.automatic);
     assert_eq!(clip.times, times);
     assert!((clip.pos - position).abs() < 1e-6);
     let ctx = egui::Context::default();
@@ -1499,7 +1501,7 @@ fn saved_render_equivalence() {
     wait(&mut opened);
     assert!(export.is_file(), "{}", opened.status);
     let (export_times, _) = glitchbox::timeline(&Job::default(), export.to_str().unwrap()).unwrap();
-    assert_eq!(export_times, times);
+    assert_eq!(export_times, &*times);
     assert!(
         framehash(&export) == expected,
         "Decoded frames, audio or timestamps changed"
@@ -1562,7 +1564,7 @@ fn visual_render_roundtrip() {
     app.settings.visuals.vhs = true;
     app.discard();
     assert!(!app.settings.visuals.vhs);
-    app.open(path);
+    app.open(path.clone());
     wait(&mut app);
     app.settings.visuals = Default::default();
     app.editor = Some(edit::Editor::restore(blocks.clone(), app.settings, None));
@@ -1665,6 +1667,11 @@ fn visual_render_roundtrip() {
     restored.export(tmp.path().join("saved.mp4"));
     wait(&mut restored);
     assert!(tmp.path().join("saved.mp4").exists());
+    // Changing the file on disk must not combine old timestamps with new media.
+    let src = restored.clip.as_ref().unwrap().source.clone();
+    std::fs::write(&path, b"replaced").unwrap();
+    assert!(src.check().is_err());
+    assert!(src.analysis(&Job::default()).is_err());
 }
 
 #[test]
@@ -1908,4 +1915,56 @@ fn seed_dice_changes_only_seed() {
     assert!(app.work.is_none());
     click(&ctx, &mut app, 1080., 488.);
     assert_eq!(app.settings, initial);
+}
+#[test]
+#[ignore = "Requires STUDIO_INPUT with audio"]
+fn reuse_automatic_render() {
+    use sha2::{Digest, Sha256};
+    let mut app = Studio::default();
+    app.open(std::env::var_os("STUDIO_INPUT").unwrap().into());
+    wait(&mut app);
+    assert!(app.clip.is_some(), "{}", app.status);
+    let ctx = egui::Context::default();
+    let mut previous = None;
+    for step in 0..3 {
+        if step == 1 {
+            app.settings.seed += 1;
+        }
+        let start = std::time::Instant::now();
+        click(&ctx, &mut app, 980., 666.);
+        if step == 2 {
+            assert!(
+                app.work.is_none(),
+                "unchanged automatic render should be reused"
+            );
+            assert!(app.status.contains("уже готов"), "{}", app.status);
+            println!("reuse={:?}", start.elapsed());
+            break;
+        }
+        assert!(app.work.is_some());
+        wait(&mut app);
+        let c = app.clip.as_ref().unwrap();
+        assert_eq!(c.settings, Some(app.settings), "{}", app.status);
+        if let Some((events, file)) = previous {
+            assert_eq!(events == c.events, file == c.file);
+        }
+        previous = Some((c.events.clone(), c.file.clone()));
+        println!(
+            "seed={} time={:?} events={} plan={:x} pts={:x} mp4={}",
+            app.settings.seed,
+            start.elapsed(),
+            c.events.len(),
+            Sha256::digest(serde_json::to_vec(&*c.events).unwrap()),
+            Sha256::digest(serde_json::to_vec(&*c.times).unwrap()),
+            project::fingerprint(&Job::default(), &c.file).unwrap()
+        );
+    }
+
+    let src = app.alternate.as_ref().unwrap().source.clone();
+    assert!(Arc::ptr_eq(&src, &app.clip.as_ref().unwrap().source));
+    app.start(false);
+    assert!(app.work.is_none());
+    let original = app.clip.as_ref().unwrap();
+    assert!(original.settings.is_none());
+    assert!(Arc::ptr_eq(&src, &original.source));
 }

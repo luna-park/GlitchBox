@@ -279,15 +279,12 @@ fn plan_between(
             origin + duration * (slot + 1) as f64 / slots as f64 - guard
         };
         let mut rng = random(&mut seed);
-        let best = t
-            .iter()
-            .enumerate()
-            .take(last + 1)
-            .skip(first + 1)
-            .filter_map(|(end, &b)| {
-                if b < left + 0.08 || b > right {
-                    return None;
-                }
+        // Visit the same candidates in chronological order, preserving the RNG sequence.
+        let from = t.partition_point(|&x| x < left + 0.08).max(first + 1);
+        let until = t.partition_point(|&x| x <= right).min(last + 1);
+        let best = (from..until)
+            .filter_map(|end| {
+                let b = t[end];
                 let k = t.partition_point(|&x| x < b - target);
                 let start = if k > 0 && (t[k - 1] - b + target).abs() < (t[k] - b + target).abs() {
                     k - 1

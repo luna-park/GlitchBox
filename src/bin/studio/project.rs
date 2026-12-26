@@ -173,9 +173,9 @@ impl Restore {
         );
         source.pos = p.cursor.min(source.duration);
         let (clip, alternate) = if let Some(blocks) = &p.blocks {
-            glitchbox::manual::validate(&source.times, blocks)?;
-            job.check()?;
-            let mut result = Clip::prepare(job, &p.source, Some(p.settings), Some(blocks.clone()))?;
+            // Planning validates block boundaries against the loaded timeline.
+            let plan = source.source.plan(job, p.settings, Some(blocks))?;
+            let mut result = Clip::prepare(job, plan)?;
             result.pos = p
                 .result_cursor
                 .unwrap_or_else(|| result.output_position(source.pos))

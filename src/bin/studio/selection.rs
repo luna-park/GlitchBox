@@ -40,10 +40,10 @@ impl Selection {
         }
         let job = Arc::new(Job::default());
         let token = job.clone();
-        let input = c.file.clone();
+        let input = c.source.clone();
         self.pending = Some(Pending {
             job,
-            handle: thread::spawn(move || Analysis::load(&token, &input)),
+            handle: thread::spawn(move || input.analysis(&token)),
         });
     }
     pub fn analysis(&self) -> Option<&Analysis> {

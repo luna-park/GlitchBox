@@ -105,7 +105,7 @@ impl Job {
         label: &'static str,
         unit: Unit,
         total: u64,
-        output: Option<&mut std::fs::File>,
+        output: Option<&mut (dyn std::io::Write + Send)>,
     ) -> Result<Vec<u8>> {
         self.stage(label, unit, total);
         c.args(["-nostats", "-stats_period", "0.25", "-progress", "pipe:2"]);
@@ -124,7 +124,7 @@ impl Job {
         c: &mut Command,
         measure: Option<Unit>,
         probe: bool,
-        output: Option<&mut std::fs::File>,
+        output: Option<&mut (dyn std::io::Write + Send)>,
     ) -> Result<Vec<u8>> {
         self.check()?;
         #[cfg(windows)]

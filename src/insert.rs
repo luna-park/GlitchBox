@@ -227,6 +227,7 @@ impl<'a> Search<'a> {
         mut ins: Insert,
         seed: &mut u64,
         previous: Option<usize>,
+        movement: &mut [(usize, u32)],
     ) -> Option<Insert> {
         let n = target.len();
         let unit = ins.kind.unit(n);
@@ -239,7 +240,8 @@ impl<'a> Search<'a> {
                 continue;
             }
             if ins.kind == Kind::Silent {
-                if !self.quiet.iter().any(|r| {
+                let index = self.quiet.partition_point(|r| r.end <= d);
+                if !self.quiet.get(index).is_some_and(|r| {
                     r.start <= d
                         && d + n <= r.end
                         && (r.end <= target.start || r.start >= target.end)
@@ -256,14 +258,26 @@ impl<'a> Search<'a> {
                 _ => d,
             };
             let contrast = self.difference(target.start, visible);
-            let movement = self.difference(d, d + unit - 1);
-            let score = contrast + movement / 2;
+            // Motion depends on the donor and its length, not on the target pause.
+            // Retain only the latest length per frame, even for variable frame rates.
+            let motion = if unit == 1 {
+                0
+            } else if let Some(entry) = movement.get_mut(d) {
+                if entry.0 != unit {
+                    *entry = (unit, self.difference(d, d + unit - 1));
+                }
+                entry.1
+            } else {
+                self.difference(d, d + unit - 1)
+            };
+            let score = contrast + motion / 2;
             candidates.push((score, d));
         }
         // Space the top choices apart so a reroll actually changes the gesture.
-        candidates.sort_unstable_by(|a, b| b.cmp(a));
+        // Heapify once; only pop enough entries for the eight spaced choices.
+        let mut candidates = std::collections::BinaryHeap::from(candidates);
         let mut pool = vec![];
-        for (_, d) in candidates {
+        while let Some((_, d)) = candidates.pop() {
             if pool.iter().all(|&p| d.abs_diff(p) >= n) {
                 pool.push(d)
             }
@@ -284,7 +298,13 @@ impl<'a> Search<'a> {
         };
         ins.variant = ins.variant.wrapping_add(1);
         let mut rng = seed ^ (block.start as u64).rotate_left(17) ^ u64::from(ins.variant);
-        let pick = self.donor(block.start..block.end, ins, &mut rng, Some(ins.donor))?;
+        let pick = self.donor(
+            block.start..block.end,
+            ins,
+            &mut rng,
+            Some(ins.donor),
+            &mut [],
+        )?;
         Some(Block {
             effect: Effect::Insert(pick),
             ..block
@@ -295,6 +315,7 @@ impl<'a> Search<'a> {
         let t = self.t;
         let mut result = vec![];
         let mut prev = range.start;
+        let mut movement = Vec::new();
         for r in &self.quiet {
             let a = r.start.max(prev);
             let b = r.end.min(range.end);
@@ -351,7 +372,10 @@ impl<'a> Search<'a> {
                     sound: o.sound && kind != Kind::Silent,
                     ..Default::default()
                 };
-                if let Some(pick) = self.donor(start..end, ins, &mut seed, None) {
+                if movement.is_empty() && self.quiet.len() > 1 {
+                    movement.resize(self.speech.len(), (0, 0));
+                }
+                if let Some(pick) = self.donor(start..end, ins, &mut seed, None, &mut movement) {
                     result.push(Block {
                         freeze: Default::default(),
                         effect: Effect::Insert(pick),
