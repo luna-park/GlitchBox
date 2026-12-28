@@ -4,17 +4,17 @@
 
 Один ZIP содержит редактор и CLI. Для приведённой конфигурации ориентир - 194 МиБ в ZIP и 487 МиБ после распаковки. Размер зависит от сборки FFmpeg. Пользователю нужна Windows x64 с поддержкой DirectX и рабочим драйвером OpenGL. Для звука требуется устройство воспроизведения.
 
-## Проверка релиза 1.1.0
+## Проверка релиза 1.1.1
 
-Скачайте `GlitchBox-1.1.0-win64.zip` и `GlitchBox-1.1.0-win64.zip.sha256` со [страницы релиза](https://github.com/luna-park/GlitchBox/releases/tag/v1.1.0). Откройте PowerShell в папке загрузки.
+Скачайте `GlitchBox-1.1.1-win64.zip` и `GlitchBox-1.1.1-win64.zip.sha256` со [страницы релиза](https://github.com/luna-park/GlitchBox/releases/tag/v1.1.1). Откройте PowerShell в папке загрузки.
 
 ```powershell
-$zip = "GlitchBox-1.1.0-win64.zip"
+$zip = "GlitchBox-1.1.1-win64.zip"
 $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -split "\s+")[0]
 if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw "SHA-256 не совпадает" }
 ```
 
-Если проверка прошла, распакуйте всю папку GlitchBox. В `manifest.json` проверьте `version` = `1.1.0`, `kind` = `release`, `git.dirty` = `false`. Поле `git.commit` должно совпадать с коммитом тега `v1.1.0`.
+Если проверка прошла, распакуйте всю папку GlitchBox. В `manifest.json` проверьте `version` = `1.1.1`, `kind` = `release`, `git.dirty` = `false`. Поле `git.commit` должно совпадать с коммитом тега `v1.1.1`.
 
 ## Хранение релизов
 
@@ -97,8 +97,8 @@ make portable
 Запускайте только для доверенного ZIP. Нужны Windows Sandbox с CLI `wsb.exe`, Python 3.10+ и FFmpeg на хосте для синтетической записи. Укажите файл и папку для новых отчётов.
 
 ```powershell
-make check-sandbox ZIP="outputs/releases/GlitchBox-1.1.0-win64.zip" REPORTS="tasks/qa/sandbox"
-python -B scripts/check_sandbox.py "outputs/releases/GlitchBox-1.1.0-win64.zip" --reports "tasks/qa/sandbox" --disable-vgpu --timeout 45
+make check-sandbox ZIP="outputs/releases/GlitchBox-1.1.1-win64.zip" REPORTS="tasks/qa/sandbox"
+python -B scripts/check_sandbox.py "outputs/releases/GlitchBox-1.1.1-win64.zip" --reports "tasks/qa/sandbox" --disable-vgpu --timeout 45
 ```
 
 Сценарий создаёт отдельную среду без сети и общего буфера. Входной каталог доступен только для чтения. Программа распаковывается в госте. Для каждого запуска создаётся отдельный каталог с `result.json` и папкой `output`. CLI проверяется через System по 58 кадрам и длительности обоих потоков 2,32 с. GUI проверяется через ExistingLogin по работающему процессу и появлению тестового проекта в истории. Проверка не оценивает изображение и воспроизведение вручную.
@@ -110,7 +110,7 @@ python -B scripts/check_sandbox.py "outputs/releases/GlitchBox-1.1.0-win64.zip" 
 Чтобы сравнить два уже готовых комплекта, укажите сначала ZIP принятой сборки, затем ZIP релиза. Подставьте фактические пути.
 
 ```powershell
-python -B scripts/build_portable.py --compare "preview/GlitchBox-1.1.0-win64-preview.zip" "outputs/releases/GlitchBox-1.1.0-win64.zip"
+python -B scripts/build_portable.py --compare "preview/GlitchBox-1.1.1-win64-preview.zip" "outputs/releases/GlitchBox-1.1.1-win64.zip"
 ```
 
 Команда читает архивы без распаковки и пересборки. Она выводит SHA-256 каждого ZIP, сверяет перечень файлов и их фактические SHA-256 с манифестами, затем сравнивает содержимое и версии компонентов. Допустимы различия полей `git` и `kind`. Ожидается пара `preview` и `release` с чистой ревизией релиза. Сборки без поля `kind` для этой команды не подходят.
