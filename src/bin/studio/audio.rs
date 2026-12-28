@@ -70,12 +70,56 @@ impl Audio {
         };
         Ok((audio, levels))
     }
+    pub fn append_region(&self, sink: &Sink, start: f64, end: f64) -> Result<()> {
+        match self {
+            Self::Short(samples) => sink.append(segment(samples.clone(), start, end)?),
+            Self::Long(file, len) => {
+                sink.append(segment(Stream::new(file.reopen()?, *len), start, end)?)
+            }
+        }
+        Ok(())
+    }
     pub fn append(&self, sink: &Sink) -> Result<()> {
         match self {
             Self::Short(samples) => sink.append(samples.clone()),
             Self::Long(file, len) => sink.append(Stream::new(file.reopen()?, *len)),
         }
         Ok(())
+    }
+}
+
+// Cut on whole stereo frames, independently of the UI repaint frequency.
+struct Segment<S>(std::iter::Take<S>);
+
+fn segment<S: Source>(mut source: S, start: f64, end: f64) -> Result<Segment<S>> {
+    source
+        .try_seek(Duration::from_secs_f64(start))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let frame = |t: f64| (t * RATE as f64).round() as usize;
+    Ok(Segment(
+        source.take((frame(end) - frame(start)) * CHANNELS as usize),
+    ))
+}
+
+impl<S: Source> Iterator for Segment<S> {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        self.0.next()
+    }
+}
+
+impl<S: Source> Source for Segment<S> {
+    fn channels(&self) -> u16 {
+        CHANNELS
+    }
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        None
     }
 }
 
@@ -138,6 +182,10 @@ fn seek_stereo_pcm() {
     .unwrap();
     file.rewind().unwrap();
     let mut s = Stream::new(file, 96000 * 4);
+    let slice = segment(&mut s, 0.25, 0.5).unwrap().collect::<Vec<_>>();
+    assert_eq!(slice.len(), 24000);
+    assert_eq!(slice.first(), Some(&24000.));
+    assert_eq!(slice.last(), Some(&47999.));
     s.try_seek(Duration::from_millis(500)).unwrap();
     assert_eq!(s.next(), Some(48000.));
     s.try_seek(Duration::ZERO).unwrap();

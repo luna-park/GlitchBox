@@ -185,6 +185,12 @@ impl Studio {
             handle: thread::spawn(move || Clip::load_source(&job, &file, None).map(Done::loaded)),
         });
     }
+    fn result_clip(&self) -> Option<&Clip> {
+        self.clip
+            .iter()
+            .chain(&self.alternate)
+            .find(|c| c.settings.is_some())
+    }
     fn begin_edit(&mut self) {
         let Some(c) = &self.clip else { return };
         c.pause();
@@ -329,6 +335,18 @@ impl Studio {
                 let mut c = *c;
                 if work.new_video {
                     self.recovery.clear();
+                }
+                // During manual edits the previous result lives in alternate.
+                if c.settings.is_some()
+                    && let Some(previous) = self.result_clip()
+                    && previous.times.len() == c.times.len()
+                    && previous
+                        .events
+                        .iter()
+                        .map(glitchbox::manual::Block::from)
+                        .eq(c.events.iter().map(glitchbox::manual::Block::from))
+                {
+                    c.marks.bounds = previous.marks.bounds;
                 }
                 self.saved_edit = if c.settings.is_some() {
                     self.editor

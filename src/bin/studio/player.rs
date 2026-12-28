@@ -55,6 +55,8 @@ pub struct Clip {
     pub(super) marks: super::export_range::Marks,
     ends: Vec<usize>,
     texture: Option<(usize, TextureHandle)>,
+    playback_origin: f64,
+    restart_region: bool,
     sink: Option<(Sink, OutputStream)>,
 }
 
@@ -208,6 +210,8 @@ impl Clip {
             frames,
             ends,
             texture: None,
+            playback_origin: 0.,
+            restart_region: true,
             sink: None,
         })
     }
@@ -249,9 +253,22 @@ impl Clip {
             s.pause()
         }
     }
+    pub(super) fn reset_playback(&mut self) {
+        self.sink = None;
+        self.playback_origin = 0.;
+        self.restart_region = true;
+    }
     pub fn seek(&mut self, t: f64) -> Result<()> {
         self.pos = t.clamp(0., self.duration);
-        if let Some((sink, _)) = &self.sink
+        if let Some(r) = self.playback_region() {
+            let resume =
+                self.playing() && r.contains(&self.frame_index()) && self.pos < self.times[r.end];
+            self.sink = None;
+            self.restart_region = false;
+            if resume {
+                self.toggle()?;
+            }
+        } else if let Some((sink, _)) = &self.sink
             && !sink.empty()
         {
             sink.try_seek(Duration::from_secs_f64(self.pos))
@@ -264,7 +281,18 @@ impl Clip {
             self.pause();
             return Ok(());
         }
-        if self.pos >= self.duration {
+        let region = self.playback_region();
+        if let Some(r) = &region {
+            if self.restart_region
+                || self.pos < self.times[r.start]
+                || self.pos >= self.times[r.end]
+                || self.sink.as_ref().is_some_and(|(s, _)| s.empty())
+            {
+                self.pos = self.times[r.start];
+                self.sink = None;
+            }
+            self.restart_region = false;
+        } else if self.pos >= self.duration {
             self.pos = 0.;
             self.sink = None;
         }
@@ -275,9 +303,17 @@ impl Clip {
             sink.pause();
             #[cfg(test)]
             sink.set_volume(0.);
-            self.audio.append(&sink)?;
-            self.sink = Some((sink, stream));
-            self.seek(self.pos)?;
+            if let Some(r) = region {
+                self.audio
+                    .append_region(&sink, self.pos, self.times[r.end])?;
+                self.playback_origin = self.pos;
+                self.sink = Some((sink, stream));
+            } else {
+                self.audio.append(&sink)?;
+                self.playback_origin = 0.;
+                self.sink = Some((sink, stream));
+                self.seek(self.pos)?;
+            }
         }
         self.sink.as_ref().unwrap().0.play();
         Ok(())
@@ -286,9 +322,17 @@ impl Clip {
         if let Some((sink, _)) = &self.sink {
             if sink.empty() {
                 self.sink = None;
-                self.pos = self.duration;
+                if let Some(r) = self.playback_region() {
+                    self.pos = self.times[r.end - 1];
+                    self.restart_region = true;
+                } else {
+                    self.pos = self.duration;
+                }
             } else if !sink.is_paused() {
-                self.pos = sink.get_pos().as_secs_f64().min(self.duration);
+                let limit = self
+                    .playback_region()
+                    .map_or(self.duration, |r| self.times[r.end].next_down());
+                self.pos = (self.playback_origin + sink.get_pos().as_secs_f64()).min(limit);
             }
         }
     }
@@ -388,6 +432,40 @@ fn muted_playback_clock() {
     c.tick();
     println!("after seek {}", c.pos);
     assert!(c.pos > 3.1 && c.pos < 4.);
+
+    c.reset_playback();
+    let first = c.times.partition_point(|&t| t < 1.);
+    let last = c.times.partition_point(|&t| t < 2.);
+    c.marks.bounds.first = Some(first);
+    c.marks.bounds.last = Some(last);
+    c.pos = c.times[last];
+    c.toggle().unwrap();
+    assert_eq!(c.pos, c.times[first]);
+    std::thread::sleep(Duration::from_millis(250));
+    c.tick();
+    c.toggle().unwrap();
+    let paused = c.pos;
+    assert!(paused > c.times[first] && paused < c.times[last]);
+    c.toggle().unwrap();
+    assert_eq!(c.pos, paused);
+    c.sink.as_ref().unwrap().0.sleep_until_end();
+    c.tick();
+    assert!(!c.playing());
+    assert_eq!(c.frame_index(), last);
+    c.toggle().unwrap();
+    assert_eq!(c.pos, c.times[first]);
+    c.seek(3.).unwrap();
+    assert!(!c.playing());
+    c.toggle().unwrap();
+    assert_eq!(c.pos, c.times[first]);
+
+    c.reset_playback();
+    c.marks.bounds.last = Some(first);
+    c.toggle().unwrap();
+    c.sink.as_ref().unwrap().0.sleep_until_end();
+    c.tick();
+    assert_eq!(c.frame_index(), first);
+    assert!(!c.playing());
 }
 
 #[test]

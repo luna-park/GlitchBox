@@ -2,10 +2,23 @@ use super::{C, Clip, LIME, MUTED, Rect, Studio, Ui, button, clock, egui, rect, t
 use anyhow::Result;
 use std::ops::Range;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Bounds {
+    pub first: Option<usize>,
+    pub last: Option<usize>,
+}
+
+impl Bounds {
+    pub fn valid(self, total: usize) -> bool {
+        self.first.is_none_or(|i| i < total)
+            && self.last.is_none_or(|i| i < total)
+            && self.first.zip(self.last).is_none_or(|(a, b)| a <= b)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Marks {
-    first: Option<usize>,
-    last: Option<usize>,
+    pub bounds: Bounds,
     anchor: Option<usize>,
     pub error: Option<&'static str>,
 }
@@ -14,26 +27,32 @@ impl Marks {
     fn set(&mut self, frame: usize, first: bool) {
         self.error = None;
         if first {
-            if self.last.is_some_and(|last| last < frame) {
+            if self.bounds.last.is_some_and(|last| last < frame) {
                 self.error = Some("Начало позже конца. Измените границы.");
             } else {
-                self.first = Some(frame);
+                self.bounds.first = Some(frame);
             }
-        } else if self.first.is_some_and(|start| start > frame) {
+        } else if self.bounds.first.is_some_and(|start| start > frame) {
             self.error = Some("Конец раньше начала. Измените границы.");
         } else {
-            self.last = Some(frame);
+            self.bounds.last = Some(frame);
         }
     }
     fn span(&self, total: usize) -> Option<Range<usize>> {
-        let r = self.first.unwrap_or(0)..self.last.map_or(total, |i| i + 1);
-        (r != (0..total)).then_some(r)
+        (self.bounds != Bounds::default())
+            .then(|| self.bounds.first.unwrap_or(0)..self.bounds.last.map_or(total, |i| i + 1))
     }
 }
 
 impl Clip {
-    pub(super) fn region(&self) -> Option<Range<usize>> {
+    pub(super) fn playback_region(&self) -> Option<Range<usize>> {
         self.marks.span(self.times.len() - 1)
+    }
+
+    // Explicit edge marks still select playback, but a full export can copy the MP4.
+    pub(super) fn region(&self) -> Option<Range<usize>> {
+        self.playback_region()
+            .filter(|r| r.len() != self.times.len() - 1)
     }
 
     pub(super) fn range_controls(&mut self, ui: &mut Ui, track: Rect) {
@@ -41,24 +60,25 @@ impl Clip {
         for (x, first, label) in [(20., true, "От кадра"), (120., false, "До кадра")]
         {
             let active = if first {
-                self.marks.first.is_some()
+                self.marks.bounds.first.is_some()
             } else {
-                self.marks.last.is_some()
+                self.marks.bounds.last.is_some()
             };
             if button(ui, rect(x, y, 94., 30.), label, active, true) {
                 self.pause();
                 self.marks.set(self.frame_index(), first);
+                self.reset_playback();
             }
         }
-        let marked = self.marks.first.is_some() || self.marks.last.is_some();
+        let marked = self.marks.bounds != Bounds::default();
         if button(ui, rect(220., y, 100., 30.), "Весь ролик", false, marked) {
             self.marks = Marks::default();
+            self.reset_playback();
         }
         let warning = C::from_rgb(255, 172, 111);
         if let Some(message) = self.marks.error {
             text(ui, 330., y + 15., 12., warning, message);
-        } else if marked {
-            let r = self.region().unwrap_or(0..self.times.len() - 1);
+        } else if let Some(r) = self.playback_region() {
             let duration = self.times[r.end] - self.times[r.start];
             let line = format!(
                 "{} - {}   ·   {:.3} с",
@@ -112,9 +132,10 @@ impl Clip {
             self.seek(time(p.x))?;
             if let Some(start) = self.marks.anchor {
                 let end = self.frame_index();
-                self.marks.first = Some(start.min(end));
-                self.marks.last = Some(start.max(end));
+                self.marks.bounds.first = Some(start.min(end));
+                self.marks.bounds.last = Some(start.max(end));
                 self.marks.error = None;
+                self.reset_playback();
             }
         }
         if !ui.input(|i| i.pointer.primary_down()) {
@@ -196,8 +217,8 @@ impl Studio {
 fn export_endpoints_are_inclusive_and_never_silently_reset() {
     let mut m = Marks::default();
     m.set(0, true);
-    assert_eq!(m.first, Some(0));
-    assert_eq!(m.span(100), None);
+    assert_eq!(m.bounds.first, Some(0));
+    assert_eq!(m.span(100), Some(0..100));
     m.set(0, false);
     assert_eq!(m.span(100), Some(0..1));
     m.set(70, false);
@@ -211,4 +232,19 @@ fn export_endpoints_are_inclusive_and_never_silently_reset() {
     m.set(21, false);
     assert!(m.error.is_none());
     assert_eq!(m.span(100), Some(20..22));
+}
+
+#[test]
+fn single_bounds_and_invalid_project_marks() {
+    let mut m = Marks::default();
+    m.set(4, false);
+    assert_eq!(m.span(10), Some(0..5));
+    m.bounds.last = None;
+    m.set(4, true);
+    assert_eq!(m.span(10), Some(4..10));
+    assert!(m.bounds.valid(10));
+    m.bounds.last = Some(3);
+    assert!(!m.bounds.valid(10));
+    m.bounds.last = Some(usize::MAX);
+    assert!(!m.bounds.valid(10));
 }

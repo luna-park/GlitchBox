@@ -1608,6 +1608,12 @@ fn visual_render_roundtrip() {
         (data, audio)
     };
     let (clean, audio) = decode(&app);
+    click(&ctx, &mut app, 220., 590.);
+    click(&ctx, &mut app, 60., 535.);
+    click(&ctx, &mut app, 420., 590.);
+    click(&ctx, &mut app, 155., 535.);
+    let marked = app.clip.as_ref().unwrap().region().unwrap();
+    assert!(marked.start > 0 && marked.end < 60);
     let ctx = egui::Context::default();
     for fx in [
         Visuals {
@@ -1649,6 +1655,7 @@ fn visual_render_roundtrip() {
             "{}",
             app.status
         );
+        assert_eq!(app.clip.as_ref().unwrap().region(), Some(marked.clone()));
         let (video, sound) = decode(&app);
         assert!(sound == audio && video.len() == clean.len());
         let delta = |n: usize| {
@@ -1680,7 +1687,22 @@ fn visual_render_roundtrip() {
     assert_eq!(restored.clip.as_ref().unwrap().settings, Some(app.settings));
     restored.export(tmp.path().join("saved.mp4"));
     wait(&mut restored);
-    assert!(tmp.path().join("saved.mp4").exists());
+    assert_eq!(
+        restored.clip.as_ref().unwrap().region(),
+        Some(marked.clone())
+    );
+    assert!(!restored.dirty());
+    let saved = tmp.path().join("saved.mp4");
+    assert_eq!(
+        glitchbox::timeline(&job, saved.to_str().unwrap())
+            .unwrap()
+            .0
+            .len(),
+        marked.len() + 1
+    );
+    click(&ctx, &mut restored, 265., 535.);
+    assert!(restored.dirty());
+    assert!(restored.clip.as_ref().unwrap().region().is_none());
     // Changing the file on disk must not combine old timestamps with new media.
     let src = restored.clip.as_ref().unwrap().source.clone();
     std::fs::write(&path, b"replaced").unwrap();

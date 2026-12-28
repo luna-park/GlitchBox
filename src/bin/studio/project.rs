@@ -1,3 +1,4 @@
+use super::export_range::Bounds;
 use super::{Clip, Studio, Work, edit::Editor};
 use anyhow::{Context, Result, ensure};
 use glitchbox::{Job, Settings, manual::Block};
@@ -46,6 +47,8 @@ pub(super) struct Project {
     cursor: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     result_cursor: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    marks: Option<Bounds>,
     blocks: Option<Vec<Block>>,
     selection: Option<Range<usize>>,
     region_settings: Settings,
@@ -56,6 +59,7 @@ pub(super) struct Document {
     contents: Vec<u8>,
     settings: Settings,
     blocks: Vec<Block>,
+    marks: Option<Bounds>,
     relocated: bool,
 }
 pub(super) struct Restore {
@@ -77,6 +81,10 @@ impl Project {
         ensure!(
             self.result_cursor.is_none_or(|t| t.is_finite() && t >= 0.),
             "Некорректная позиция просмотра"
+        );
+        ensure!(
+            self.marks.is_none() || self.blocks.is_some(),
+            "Метки без результата"
         );
         self.settings.validate()?;
         self.region_settings.validate()?;
@@ -156,6 +164,7 @@ impl Restore {
             doc: Document {
                 path,
                 contents,
+                marks: project.marks,
                 settings: project.settings,
                 blocks: project.blocks.clone().unwrap_or_default(),
                 relocated: false,
@@ -179,6 +188,13 @@ impl Restore {
                 super::cache::Cache::new(dir, &source.sha256, blocks, p.settings.visuals).ok()
             });
             let mut result = Clip::prepare_cached(job, plan, cache.as_ref())?;
+            if let Some(bounds) = p.marks {
+                ensure!(
+                    bounds.valid(result.times.len() - 1),
+                    "Некорректные метки результата"
+                );
+                result.marks.bounds = bounds;
+            }
             result.pos = p
                 .result_cursor
                 .unwrap_or_else(|| result.output_position(source.pos))
@@ -236,12 +252,29 @@ impl Opened {
 }
 
 impl Studio {
+    fn project_marks(&self, blocks: Option<&[Block]>) -> Option<Bounds> {
+        let result = self.result_clip()?;
+        let bounds = result.marks.bounds;
+        if bounds == Bounds::default() {
+            return None;
+        }
+        if let Some(blocks) = blocks
+            && result
+                .events
+                .iter()
+                .map(Block::from)
+                .ne(blocks.iter().copied())
+        {
+            return None;
+        }
+        Some(bounds)
+    }
     pub(super) fn dirty(&self) -> bool {
         let Some(clip) = &self.clip else { return false };
         let Some(doc) = &self.document else {
             return true;
         };
-        if doc.relocated || doc.settings != self.settings {
+        if doc.relocated || doc.settings != self.settings || doc.marks != self.project_marks(None) {
             return true;
         }
         if let Some(editor) = &self.editor {
@@ -304,6 +337,7 @@ impl Studio {
             frames: src.times.len() - 1,
             settings,
             cursor: clip.source_position().clamp(0., src.duration),
+            marks: self.project_marks(blocks.as_deref()),
             blocks,
             result_cursor: clip.settings.map(|_| clip.pos),
             selection,
@@ -340,6 +374,7 @@ impl Studio {
         self.document = Some(Document {
             path,
             contents,
+            marks: project.marks,
             settings: project.settings,
             blocks: project.blocks.unwrap_or_default(),
             relocated: false,
@@ -436,6 +471,7 @@ mod tests {
             frames: 50,
             settings: Settings::default(),
             cursor: 0.1,
+            marks: None,
             result_cursor: None,
             blocks: Some(vec![Block {
                 freeze: Default::default(),
@@ -524,6 +560,7 @@ fn export_name_follows_the_project_path() {
         path: a.clone(),
         contents: vec![],
         settings: app.settings,
+        marks: None,
         blocks: vec![],
         relocated: false,
     });
