@@ -141,9 +141,9 @@ fn render_and_save() {
     app.export(folder.path().join("Летний ролик.mp4"));
     wait(&mut app);
     assert_eq!(app.suggested_export_name(), "Летний ролик.mp4");
-    app.export(export.clone());
+    app.export(folder.path().join("Другой.монтаж 3.mhr"));
     wait(&mut app);
-    assert!(app.status.contains("новое имя"), "{}", app.status);
+    assert!(app.status.contains("обычный файл MP4"), "{}", app.status);
     assert_eq!(app.suggested_export_name(), "Летний ролик.mp4");
     let mut from_auto = Studio::default();
     from_auto.recent = recent::Recent::read(history);
@@ -1347,13 +1347,61 @@ fn export_refuses_cancelled_and_existing_files() {
     std::fs::write(&src, vec![42u8; 2_000_000]).unwrap();
     let cancelled = Job::default();
     cancelled.cancel();
-    assert!(player::export(&cancelled, &src, &dest).is_err());
+    assert!(player::export(&cancelled, &src, &dest, None).is_err());
     assert!(!dest.exists());
     let job = Job::default();
-    player::export(&job, &src, &dest).unwrap();
+    player::export(&job, &src, &dest, None).unwrap();
     assert_eq!(job.snapshot().fraction(), Some(1.));
     assert_eq!(std::fs::read(&dest).unwrap(), std::fs::read(&src).unwrap());
-    assert!(player::export(&Job::default(), &src, &dest).is_err());
+    assert!(player::export(&Job::default(), &src, &dest, None).is_err());
+}
+
+#[test]
+fn replace_only_the_selected_export() {
+    use player::ExistingMp4;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.mp4");
+    let render = dir.path().join("render.mp4");
+    let dest = dir.path().join("export.MP4");
+    std::fs::write(&source, b"source").unwrap();
+    std::fs::write(&render, b"render").unwrap();
+    std::fs::hard_link(&source, &dest).unwrap();
+    assert!(ExistingMp4::selected(&source, &source).is_err());
+    assert!(ExistingMp4::selected(&dest, &source).is_err());
+    std::fs::remove_file(&dest).unwrap();
+    let select = || ExistingMp4::selected(&dest, &source).unwrap();
+    let job = Job::default();
+    let absent = select();
+    std::fs::write(&dest, b"old").unwrap();
+    assert!(player::export(&job, &render, &dest, absent).is_err());
+    let cancelled = Job::default();
+    cancelled.cancel();
+    assert!(player::export(&cancelled, &render, &dest, select()).is_err());
+    assert!(player::export(&job, &dir.path().join("missing"), &dest, select()).is_err());
+    assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+    let previous = select();
+    std::fs::write(&dest, b"changed").unwrap();
+    assert!(player::export(&job, &render, &dest, previous).is_err());
+    assert_eq!(std::fs::read(&dest).unwrap(), b"changed");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let previous = select();
+        let _locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&dest)
+            .unwrap();
+        let error = player::export(&job, &render, &dest, previous).unwrap_err();
+        assert!(
+            error.to_string().contains("Не удалось заменить MP4"),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), b"changed");
+    }
+    player::export(&job, &render, &dest, select()).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"render");
+    assert_eq!(std::fs::read(&source).unwrap(), b"source");
 }
 
 #[cfg(feature = "portable")]

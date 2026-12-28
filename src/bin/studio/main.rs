@@ -283,6 +283,14 @@ impl Studio {
     fn export(&mut self, path: PathBuf) {
         let Some(clip) = &self.clip else { return };
         clip.pause();
+        let Some(source) = &self.source else { return };
+        let previous = match player::ExistingMp4::selected(&path, source) {
+            Ok(previous) => previous,
+            Err(error) => {
+                self.status = format!("{}: {error:#}", path.display());
+                return;
+            }
+        };
         let src = clip.file.clone();
         let range = clip
             .region()
@@ -295,9 +303,9 @@ impl Studio {
             token,
             handle: thread::spawn(move || {
                 if let Some(r) = range {
-                    player::export_region(&job, &src, &path, r)?
+                    player::export_region(&job, &src, &path, r, previous)?
                 } else {
-                    player::export(&job, &src, &path)?
+                    player::export(&job, &src, &path, previous)?
                 }
                 Ok(Done::Exported(path))
             }),

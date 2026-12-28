@@ -339,15 +339,63 @@ impl Clip {
     #[cfg(test)]
     pub fn save(&self, to: &Path) -> Result<()> {
         ensure!(self.settings.is_some(), "Сначала создайте эффект");
-        export(&Job::default(), &self.file, to)
+        export(&Job::default(), &self.file, to, None)
     }
 }
-pub(super) fn export_region(job: &Job, from: &Path, to: &Path, range: Range<f64>) -> Result<()> {
+// Only the path returned by the native Save dialog may replace an existing MP4.
+#[derive(PartialEq)]
+pub(super) struct ExistingMp4 {
+    file: same_file::Handle,
+    len: u64,
+    modified: std::time::SystemTime,
+}
+
+impl ExistingMp4 {
+    fn read(path: &Path) -> Result<Option<Self>> {
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        ensure!(
+            meta.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("mp4")),
+            "Для замены выберите обычный файл MP4"
+        );
+        let file = same_file::Handle::from_path(path)?;
+        let meta = file.as_file().metadata()?;
+        Ok(Some(Self {
+            file,
+            len: meta.len(),
+            modified: meta.modified()?,
+        }))
+    }
+
+    pub(super) fn selected(path: &Path, source: &Path) -> Result<Option<Self>> {
+        let previous = Self::read(path)?;
+        if let Some(old) = &previous {
+            ensure!(
+                old.file != same_file::Handle::from_path(source)?,
+                "Нельзя заменить исходное видео. Выберите другое имя или папку."
+            );
+        }
+        Ok(previous)
+    }
+}
+
+pub(super) fn export_region(
+    job: &Job,
+    from: &Path,
+    to: &Path,
+    range: Range<f64>,
+    previous: Option<ExistingMp4>,
+) -> Result<()> {
     ensure!(
         range.start >= 0. && range.end.is_finite() && range.end > range.start,
         "Пустой участок"
     );
-    ensure!(!to.exists(), "Выберите новое имя файла");
     let dir = tempfile::tempdir_in(to.parent().context("Папка экспорта")?)?;
     let path = dir.path().join("region.mp4");
     let duration = range.end - range.start;
@@ -380,11 +428,15 @@ pub(super) fn export_region(job: &Job, from: &Path, to: &Path, range: Range<f64>
         Unit::Micros,
         (duration * 1e6) as u64,
     )?;
-    export(job, &path, to)
+    export(job, &path, to, previous)
 }
-pub(super) fn export(job: &Job, from: &Path, to: &Path) -> Result<()> {
+pub(super) fn export(
+    job: &Job,
+    from: &Path,
+    to: &Path,
+    previous: Option<ExistingMp4>,
+) -> Result<()> {
     use std::io::{Read, Write};
-    ensure!(!to.exists(), "Выберите новое имя файла");
     let mut src = std::fs::File::open(from)?;
     let total = src.metadata()?.len();
     job.stage("Копирование MP4", Unit::Bytes, total);
@@ -404,8 +456,18 @@ pub(super) fn export(job: &Job, from: &Path, to: &Path) -> Result<()> {
     ensure!(done == total, "Не удалось скопировать MP4 целиком");
     tmp.as_file().sync_all()?;
     job.check()?;
-    tmp.persist_noclobber(to)
-        .context("Не удалось сохранить MP4 без перезаписи")?;
+    if let Some(old) = previous {
+        ensure!(
+            ExistingMp4::read(to)?.as_ref() == Some(&old),
+            "Файл изменился во время экспорта. Повторите сохранение."
+        );
+        drop(old);
+        job.check()?;
+        tmp.persist(to).context("Не удалось заменить MP4")?;
+    } else {
+        tmp.persist_noclobber(to)
+            .context("Не удалось сохранить MP4 без перезаписи")?;
+    }
     Ok(())
 }
 #[test]

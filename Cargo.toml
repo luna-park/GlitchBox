@@ -25,6 +25,7 @@ eframe = { version = "0.36.2", default-features = false, features = ["default_fo
 rfd = "0.17"
 rodio = { version = "0.21.1", default-features = false, features = ["playback"] }
 tempfile = "3"
+same-file = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 sha2 = "0.10"
 

@@ -107,6 +107,23 @@ fn export_markers() {
     assert_eq!(playback_blocks(&app), [repeat]);
     let full = decoded(&app.clip.as_ref().unwrap().file);
     assert_eq!(full.0.len(), 60 * 8);
+    let file = dir.path().join("Повторный экспорт.mp4");
+    std::fs::write(&file, b"old video").unwrap();
+    app.export(file.clone());
+    wait(&mut app);
+    assert!(app.status.contains("Сохранено"), "{}", app.status);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        std::fs::read(&app.clip.as_ref().unwrap().file).unwrap()
+    );
+    assert_eq!(app.suggested_export_name(), "Повторный экспорт.mp4");
+    let source = app.source.clone().unwrap();
+    let original = fs::read(&source).unwrap();
+    app.export(source.clone());
+    wait(&mut app);
+    assert!(app.status.contains("исходное видео"), "{}", app.status);
+    assert_eq!(fs::read(source).unwrap(), original);
+    assert_eq!(app.suggested_export_name(), "Повторный экспорт.mp4");
     let x = |n: usize| 20. + 802. * (n as f32 + 0.5) / 60.;
     for (i, range) in [0..1, 59..60, 16..19, 13..23, 22..27, 13..23]
         .into_iter()
@@ -132,9 +149,9 @@ fn export_markers() {
             click(&ctx, &mut app, 155., 535.);
             assert!(app.clip.as_ref().unwrap().marks.error.is_none());
         }
-        let file = dir.path().join(format!("{i}.mp4"));
         app.export(file.clone());
         wait(&mut app);
+        assert!(app.status.contains("Сохранено"), "{}", app.status);
         let part = decoded(&file);
         assert!(
             matches_region(&full, &part, range.clone()),
